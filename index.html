@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>台灣街景猜猜看</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+<!-- 首頁 -->
+<section id="home" class="screen active">
+  <header class="topbar">
+    <div class="logo"><span class="logo-mark"></span>台灣街景<b>猜猜看</b></div>
+    <span></span>
+  </header>
+  <div class="home-hero">
+    <h1>你對台灣有多熟？</h1>
+    <p>隨機丟你到台灣某條街上，看街景、找招牌、猜位置。題目只出在市區與聚落，不會再被丟進山裡。</p>
+  </div>
+  <div class="mode-grid">
+    <button class="mode-card" data-mode="classic">
+      <div class="mode-icon m1" data-ic="map"></div><h3>經典模式</h3><p>5 回合・每回合最高 5,000 分</p><span class="tag">單人</span>
+    </button>
+    <button class="mode-card" data-mode="streak">
+      <div class="mode-icon m2" data-ic="flame"></div><h3>縣市連勝</h3><p>猜對所在縣市就繼續，看能連對幾題（單選一縣市時變成鄉鎮連勝）</p><span class="tag">單人</span>
+    </button>
+    <button class="mode-card" data-mode="party">
+      <div class="mode-icon m3" data-ic="users"></div><h3>派對</h3><p>和朋友同一題、同時猜，比總分</p><span class="tag multi">多人連線</span>
+    </button>
+    <button class="mode-card" data-mode="duel">
+      <div class="mode-icon m4" data-ic="swords"></div><h3>對決</h3><p>各有 6,000 血，分數差就是傷害，最後存活者勝</p><span class="tag multi">多人連線</span>
+    </button>
+  </div>
+  <footer class="foot">街景 © Google・地圖 © OpenStreetMap 貢獻者・完全免費、非官方的粉絲作品</footer>
+</section>
+
+<!-- 單人設定 -->
+<section id="setup" class="screen">
+  <header class="topbar">
+    <button class="btn ghost small" data-back data-ic="arrowLeft">返回</button>
+    <div class="topbar-title" id="setupTitle">經典模式</div>
+    <span></span>
+  </header>
+  <div class="setup-body" id="setupSettings"></div>
+  <div class="setup-foot"><button class="btn primary big" id="btnStartSolo">開始遊戲</button></div>
+</section>
+
+<!-- 多人大廳 -->
+<section id="lobby" class="screen">
+  <header class="topbar">
+    <button class="btn ghost small" id="btnLeaveLobby" data-ic="arrowLeft">離開</button>
+    <div class="topbar-title" id="lobbyTitle">多人連線</div>
+    <span></span>
+  </header>
+  <div id="lobbyJoin" class="lobby-join">
+    <div class="card">
+      <label>你的暱稱</label>
+      <input id="inName" maxlength="12" placeholder="例如：小明">
+      <div class="join-row">
+        <button class="btn primary" id="btnCreate">建立房間</button>
+      </div>
+      <div class="or">或輸入朋友的房間碼</div>
+      <div class="join-row">
+        <input id="inCode" maxlength="4" placeholder="ABCD" class="code-input">
+        <button class="btn" id="btnJoin">加入</button>
+      </div>
+      <p class="hint" id="joinStatus"></p>
+    </div>
+  </div>
+  <div id="lobbyRoom" class="lobby-room hidden">
+    <div class="room-side">
+      <div class="card room-code-card">
+        <span>房間碼</span>
+        <div class="room-code" id="roomCode">----</div>
+        <button class="btn ghost small" id="btnCopyCode" data-ic="copy">複製邀請</button>
+      </div>
+      <div class="card">
+        <h4>玩家 <small id="playerCount"></small></h4>
+        <ul class="player-list" id="playerList"></ul>
+      </div>
+    </div>
+    <div class="room-main">
+      <div class="card">
+        <div class="seg" id="lobbyMode">
+          <button data-v="party" data-ic="users">派對</button><button data-v="duel" data-ic="swords">對決</button>
+        </div>
+        <div id="lobbySettings"></div>
+      </div>
+      <div class="room-start">
+        <button class="btn primary big" id="btnStartMulti">開始遊戲</button>
+        <p class="hint" id="lobbyHint"></p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 遊戲 -->
+<section id="game" class="screen">
+  <div id="pano"><iframe id="panoFrame" allow="accelerometer; gyroscope" referrerpolicy="no-referrer-when-downgrade"></iframe></div>
+  <div id="addrCover"></div>
+  <div id="nmpzShield" class="hidden"></div>
+  <div class="hud">
+    <div class="hud-box"><span>地圖</span><b id="hudMap">全台灣</b></div>
+    <div class="hud-box"><span id="hudRoundLabel">回合</span><b id="hudRound">1 / 5</b></div>
+    <div class="hud-box"><span id="hudScoreLabel">分數</span><b id="hudScore">0</b></div>
+  </div>
+  <div id="timer" class="timer hidden">0:00</div>
+  <div class="pano-tools">
+    <button id="btnReturn" title="回到起點" data-ic="rotate"></button>
+    <button id="btnQuit" title="離開" data-ic="x"></button>
+    <button id="btnSkip" title="畫面全黑或沒有街景時換一題" data-ic="skip"></button>
+  </div>
+  <div id="playerStrip" class="player-strip"></div>
+  <div id="mapWrap" class="map-wrap">
+    <div class="map-tools">
+      <button data-size="up" title="放大地圖" data-ic="expand"></button>
+      <button data-size="down" title="縮小地圖" data-ic="shrink"></button>
+      <button id="btnPin" title="固定地圖大小" data-ic="pin"></button>
+    </div>
+    <div id="guessMap"></div>
+    <button id="btnGuess" class="btn guess" disabled>在地圖上放置標記</button>
+  </div>
+  <button id="btnMapMobile" class="btn primary map-mobile"></button>
+  <div id="waitMsg" class="wait hidden"></div>
+</section>
+
+<!-- 結算 -->
+<section id="result" class="screen">
+  <div id="resultMap"></div>
+  <div class="result-panel" id="resultPanel"></div>
+</section>
+
+<div id="loading" class="overlay hidden"><div class="spinner"></div><p id="loadingText">正在尋找地點…</p></div>
+
+<div id="toast" class="toast"></div>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="vendor/peerjs.min.js"></script>
+<script src="js/data.js"></script>
+<script src="js/bank.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/core.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/net.js"></script>
+</body>
+</html>
