@@ -1,4 +1,4 @@
-/* 多人連線：PeerJS（免費 WebRTC P2P），房主負責出題與計分 */
+/* 多人連線：透過免費公開 MQTT 伺服器轉送訊息（任何網路都能連），房主負責出題與計分 */
 (function () {
   'use strict';
   const { $, esc, show, toast, loading } = UI;
@@ -7,13 +7,13 @@
   const START_HP = 6000;
 
   const N = {
-    peer: null, isHost: false, myId: null, hostConn: null, conns: {}, players: [], settings: null, mode: 'party',
+    mq: null, T: '', beat: null, seen: {}, isHost: false, myId: null, players: [], settings: null, mode: 'party',
     phase: 'none', settingsUI: null, lastLobbyMsg: null,
     // 房主專用
     H: null
   };
   const NET = window.NET = {
-    active: () => !!N.peer,
+    active: () => !!N.mq,
     openLobby, leave
   };
 
@@ -47,57 +47,92 @@
   $('#btnStartMulti').onclick = () => { if (!N.isHost) return; if (!N.settings.counties.length) return toast('請至少選一個縣市'); hostStart(); };
 
   function genCode() { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return Array.from({ length: 4 }, () => a[Math.random() * a.length | 0]).join(''); }
-  function newPeer(id) {
-    // 使用 PeerJS 免費公用信令伺服器；連線建立後資料是玩家之間直接傳
-    return new Peer(id, { debug: 1, config: { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:global.stun.twilio.com:3478' }] } });
+  const rid = () => Math.random().toString(36).slice(2, 10);
+  // 免費公開 MQTT 伺服器（WebSocket）。訊息經伺服器轉送，不受手機網路/NAT 限制
+  const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
+  const topicOf = code => 'twgeo/v2/' + code;
+  const dec = new TextDecoder();
+  const parse = buf => { try { return JSON.parse(typeof buf === 'string' ? buf : dec.decode(buf)); } catch (e) { return null; } };
+  const status = t => { $('#joinStatus').textContent = t; };
+
+  function mqttConnect(url, id, will) {
+    return new Promise((res, rej) => {
+      const c = mqtt.connect(url, { clientId: 'twgeo_' + id + '_' + rid().slice(0, 4), clean: true, connectTimeout: 8000, reconnectPeriod: 2000, keepalive: 20, will });
+      const t = setTimeout(() => { c.end(true); rej(new Error('timeout')); }, 9000);
+      c.once('connect', () => { clearTimeout(t); res(c); });
+      c.on('error', () => {});
+    });
+  }
+  const publish = (topic, msg) => N.mq && N.mq.publish(topic, JSON.stringify(msg), { qos: 1 });
+
+  async function createRoom(name) {
+    if (N.mq) return;
+    status('建立房間中…'); $('#btnCreate').disabled = true;
+    const code = genCode(), id = 'h' + rid(), T = topicOf(code);
+    let c = null;
+    for (const url of BROKERS) {
+      try { c = await mqttConnect(url, id, { topic: T + '/all', payload: JSON.stringify({ t: 'hostgone' }), qos: 1 }); break; } catch (e) {}
+    }
+    $('#btnCreate').disabled = false;
+    if (!c) return status('連不上連線伺服器，請稍後再試或換個網路');
+    Object.assign(N, { mq: c, T, isHost: true, myId: id, code, seen: {} });
+    N.players = [{ id, name, color: COLORS[0] }];
+    N.settings = N.settings || UI.defaultSettings();
+    N.phase = 'lobby';
+    c.subscribe(T + '/host', { qos: 1 });
+    c.on('message', (topic, buf) => {
+      const m = parse(buf); if (!m || !m.from || topic !== T + '/host') return;
+      N.seen[m.from] = Date.now();
+      hostHandle(m.from, m);
+    });
+    // 每 4 秒檢查：20 秒沒收到心跳的玩家視為離線
+    N.beat = setInterval(() => {
+      const now = Date.now();
+      N.players.slice(1).forEach(p => { if (now - (N.seen[p.id] || now) > 20000) hostLeft(p.id); });
+    }, 4000);
+    status(''); enterRoomUI(); hostBroadcastLobby();
   }
 
-  function createRoom(name, tries = 0) {
-    $('#joinStatus').textContent = '建立房間中…';
-    const code = genCode();
-    const peer = newPeer(PREFIX + code);
-    peer.on('open', id => {
-      N.peer = peer; N.isHost = true; N.myId = id; N.code = code;
-      N.players = [{ id, name, color: COLORS[0] }];
-      N.settings = N.settings || UI.defaultSettings();
-      N.phase = 'lobby';
-      enterRoomUI(); hostBroadcastLobby();
-    });
-    peer.on('connection', conn => {
-      conn.on('data', d => hostHandle(conn.peer, d, conn));
-      conn.on('close', () => hostLeft(conn.peer));
-      conn.on('error', () => hostLeft(conn.peer));
-    });
-    peer.on('error', e => {
-      if (e.type === 'unavailable-id' && tries < 5) { peer.destroy(); return createRoom(name, tries + 1); }
-      $('#joinStatus').textContent = '連線失敗：' + (e.type || e.message);
-    });
-    peer.on('disconnected', () => { try { peer.reconnect(); } catch (e) {} });
-  }
-
-  function joinRoom(name, code) {
-    $('#joinStatus').textContent = '連線中…';
-    const peer = newPeer();
-    let opened = false;
-    peer.on('open', id => {
-      N.peer = peer; N.isHost = false; N.myId = id; N.code = code;
-      const conn = peer.connect(PREFIX + code, { reliable: true, serialization: 'json' });
-      N.hostConn = conn;
-      conn.on('open', () => { opened = true; conn.send({ t: 'join', name }); });
-      conn.on('data', d => clientHandle(d));
-      conn.on('close', () => { if (N.peer) { toast('與房主的連線中斷'); leave(); } });
-      setTimeout(() => { if (!opened) { $('#joinStatus').textContent = '找不到這個房間，請確認房間碼'; peer.destroy(); N.peer = null; } }, 9000);
-    });
-    peer.on('error', e => {
-      if (e.type === 'peer-unavailable') { $('#joinStatus').textContent = '找不到這個房間，請確認房間碼'; peer.destroy(); N.peer = null; return; }
-      $('#joinStatus').textContent = '連線失敗：' + (e.type || e.message);
+  async function joinRoom(name, code) {
+    if (N.mq) return;
+    status('連線中…'); $('#btnJoin').disabled = true;
+    const id = 'c' + rid(), T = topicOf(code);
+    const will = { topic: T + '/host', payload: JSON.stringify({ t: 'leave', from: id }), qos: 1 };
+    // 兩台伺服器同時試，哪邊有房主回應就用哪邊
+    const conns = (await Promise.all(BROKERS.map(u => mqttConnect(u, id, will).catch(() => null)))).filter(Boolean);
+    if (!conns.length) { $('#btnJoin').disabled = false; return status('連不上連線伺服器，請稍後再試或換個網路'); }
+    let chosen = null, done = false;
+    const giveUp = msg => { if (done) return; done = true; conns.forEach(c => c.end(true)); $('#btnJoin').disabled = false; status(msg); };
+    const timer = setTimeout(() => { if (!chosen) giveUp('找不到這個房間，請確認房間碼'); }, 9000);
+    conns.forEach(c => {
+      c.subscribe(T + '/all', { qos: 1 }, () => c.publish(T + '/host', JSON.stringify({ t: 'join', name, from: id }), { qos: 1 }));
+      c.on('message', (topic, buf) => {
+        const m = parse(buf); if (!m || topic !== T + '/all') return;
+        if (m.to && m.to !== id) return;
+        if (!chosen) {
+          if (m.t === 'err' && m.to === id) { clearTimeout(timer); return giveUp(m.msg); }
+          if (m.t !== 'lobby' || !m.players.some(p => p.id === id)) return;
+          chosen = c; done = true; clearTimeout(timer);
+          conns.forEach(o => o !== c && o.end(true));
+          Object.assign(N, { mq: c, T, isHost: false, myId: id, code });
+          N.beat = setInterval(() => sendHost({ t: 'ping' }), 5000);
+          $('#btnJoin').disabled = false; status('');
+        }
+        if (c !== chosen) return;
+        if (m.t === 'hostgone') { toast('房主已離開房間', 3500); leave(); return; }
+        clientHandle(m);
+      });
     });
   }
 
   function leave() {
-    try { N.peer && N.peer.destroy(); } catch (e) {}
+    clearInterval(N.beat);
+    if (N.mq) {
+      try { N.isHost ? publish(N.T + '/all', { t: 'hostgone' }) : publish(N.T + '/host', { t: 'leave', from: N.myId }); } catch (e) {}
+      const c = N.mq; setTimeout(() => { try { c.end(); } catch (e) {} }, 300);
+    }
     if (N.H) clearTimers();
-    Object.assign(N, { peer: null, isHost: false, hostConn: null, conns: {}, players: [], phase: 'none', H: null });
+    Object.assign(N, { mq: null, isHost: false, players: [], phase: 'none', H: null, seen: {} });
     UI.endRoundUI(); loading(false); show('home');
     history.replaceState(null, '', location.pathname);
   }
@@ -124,28 +159,27 @@
   }
 
   /* ---------- 傳訊 ---------- */
-  function sendHost(msg) { if (N.isHost) hostHandle(N.myId, msg); else N.hostConn && N.hostConn.open && N.hostConn.send(msg); }
-  function broadcast(msg) {
-    for (const c of Object.values(N.conns)) if (c.open) c.send(msg);
-    clientHandle(msg);
-  }
+  function sendHost(msg) { if (N.isHost) hostHandle(N.myId, msg); else publish(N.T + '/host', Object.assign({ from: N.myId }, msg)); }
+  function sendTo(pid, msg) { if (pid === N.myId) clientHandle(msg); else publish(N.T + '/all', Object.assign({ to: pid }, msg)); }
+  function broadcast(msg) { publish(N.T + '/all', msg); clientHandle(msg); }
   function hostBroadcastLobby() { broadcast({ t: 'lobby', players: N.players, settings: N.settings, mode: N.mode }); }
 
   /* ---------- 房主邏輯 ---------- */
-  function hostHandle(pid, m, conn) {
+  function hostHandle(pid, m) {
     if (m.t === 'join') {
-      if (N.players.length >= 8) { conn && conn.send({ t: 'err', msg: '房間已滿' }); return; }
-      if (N.phase !== 'lobby') { conn && conn.send({ t: 'err', msg: '遊戲已經開始，請等下一場' }); setTimeout(() => conn && conn.close(), 500); return; }
-      N.conns[pid] = conn;
+      if (N.players.some(p => p.id === pid)) return hostBroadcastLobby();
+      if (N.players.length >= 8) return sendTo(pid, { t: 'err', msg: '房間已滿' });
+      if (N.phase !== 'lobby') return sendTo(pid, { t: 'err', msg: '遊戲已經開始，請等下一場' });
       const used = N.players.map(p => p.color);
       N.players.push({ id: pid, name: String(m.name).slice(0, 12), color: COLORS.find(c => !used.includes(c)) || COLORS[N.players.length % 8] });
       hostBroadcastLobby(); toast(m.name + ' 加入了房間');
-    } else if (m.t === 'guess') hostGuess(pid, m);
+    } else if (m.t === 'leave') hostLeft(pid);
+    else if (m.t === 'guess') hostGuess(pid, m);
     else if (m.t === 'next' && pid === N.myId) hostNext();
   }
   function hostLeft(pid) {
     const p = N.players.find(p => p.id === pid); if (!p) return;
-    N.players = N.players.filter(p => p.id !== pid); delete N.conns[pid];
+    N.players = N.players.filter(p => p.id !== pid); delete N.seen[pid];
     toast(p.name + ' 離開了');
     if (N.phase === 'lobby') hostBroadcastLobby();
     else if (N.H) {
