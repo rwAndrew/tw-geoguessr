@@ -57,69 +57,135 @@
 
   function mqttConnect(url, id, will) {
     return new Promise((res, rej) => {
-      const c = mqtt.connect(url, { clientId: 'twgeo_' + id + '_' + rid().slice(0, 4), clean: true, connectTimeout: 8000, reconnectPeriod: 2000, keepalive: 20, will });
+      const c = mqtt.connect(url, { clientId: 'twgeo_' + id, clean: false, connectTimeout: 8000, reconnectPeriod: 2000, keepalive: 30, will });
       const t = setTimeout(() => { c.end(true); rej(new Error('timeout')); }, 9000);
+      c.__url = url;
       c.once('connect', () => { clearTimeout(t); res(c); });
       c.on('error', () => {});
     });
   }
   const publish = (topic, msg) => N.mq && N.mq.publish(topic, JSON.stringify(msg), { qos: 1 });
 
-  async function createRoom(name) {
+  /* ---------- 斷線重連：把房間資訊存在瀏覽器，重整或斷線後自動回到房間 ---------- */
+  const SKEY = 'twgeo_session', HKEY = 'twgeo_hoststate';
+  function saveSession() {
+    if (!N.mq) return;
+    const v = JSON.stringify({ ts: Date.now(), code: N.code, id: N.myId, name: N.myName, host: N.isHost, broker: N.broker, mode: N.mode });
+    sessionStorage.setItem(SKEY, v); localStorage.setItem(SKEY, v); // 分頁內重整用 sessionStorage；分頁被系統關掉再開用 localStorage
+  }
+  function loadSession() {
+    try { const v = JSON.parse(sessionStorage.getItem(SKEY) || localStorage.getItem(SKEY)); return v && Date.now() - v.ts < 3 * 3600e3 ? v : null; } catch (e) { return null; }
+  }
+  function clearSession() { [sessionStorage, localStorage].forEach(st => { st.removeItem(SKEY); st.removeItem(HKEY); }); }
+  function saveHost() {
+    if (!N.isHost || !N.mq) return;
+    const H = N.H;
+    const hv = JSON.stringify({ players: N.players, settings: N.settings, mode: N.mode, phase: N.phase, gone: N.gone,
+      H: H && { round: H.round, used: [...H.used], scale: H.scale, totals: H.totals, hp: H.hp, alive: [...H.alive], hist: H.hist, loc: H.loc,
+        guesses: H.guesses, hurried: H.hurried, startMsg: H.startMsg, lastRound: H.lastRound, roundAt: H.roundAt, hurryAt: H.hurryAt, lastResult: H.lastResult } });
+    sessionStorage.setItem(HKEY, hv); localStorage.setItem(HKEY, hv);
+    saveSession();
+  }
+
+  async function createRoom(name, resume) {
     if (N.mq) return;
-    status('建立房間中…'); $('#btnCreate').disabled = true;
-    const code = genCode(), id = 'h' + rid(), T = topicOf(code);
+    status(resume ? '重新連線中…' : '建立房間中…'); $('#btnCreate').disabled = true;
+    const code = resume ? resume.code : genCode(), id = resume ? resume.id : 'h' + rid(), T = topicOf(code);
     let c = null;
-    for (const url of BROKERS) {
-      try { c = await mqttConnect(url, id, { topic: T + '/all', payload: JSON.stringify({ t: 'hostgone' }), qos: 1 }); break; } catch (e) {}
+    for (const url of (resume && resume.broker ? [resume.broker] : BROKERS)) {
+      // 不設遺囑訊息：手機切到背景時連線會暫斷，不該被當成離開
+      try { c = await mqttConnect(url, id); break; } catch (e) {}
     }
     $('#btnCreate').disabled = false;
-    if (!c) return status('連不上連線伺服器，請稍後再試或換個網路');
-    Object.assign(N, { mq: c, T, isHost: true, myId: id, code, seen: {} });
+    if (!c) { loading(false); if (resume) clearSession(); return status('連不上連線伺服器，請稍後再試或換個網路'); }
+    Object.assign(N, { mq: c, T, isHost: true, myId: id, code, seen: {}, gone: {}, myName: name, broker: c.__url });
     N.players = [{ id, name, color: COLORS[0] }];
     N.settings = N.settings || UI.defaultSettings();
     N.phase = 'lobby';
+    let hs = null;
+    if (resume) { try { hs = JSON.parse(sessionStorage.getItem(HKEY) || localStorage.getItem(HKEY)); } catch (e) {} }
+    if (hs) {
+      Object.assign(N, { players: hs.players, settings: hs.settings, mode: hs.mode, phase: hs.phase, gone: hs.gone || {} });
+      if (hs.H) N.H = Object.assign({}, hs.H, { used: new Set(hs.H.used), alive: new Set(hs.H.alive), next: null });
+      else if (N.phase !== 'lobby') N.phase = 'lobby';
+      const now = Date.now(); N.players.forEach(p => N.seen[p.id] = now);
+    }
     c.subscribe(T + '/host', { qos: 1 });
+    // 房間存在標記（retained）：讓加入的人分辨「房碼錯誤」和「房主暫時沒回應」
+    c.publish(T + '/state', JSON.stringify({ t: 'room', at: Date.now() }), { qos: 1, retain: true });
+    c.on('connect', () => { if (N.mq === c && N.phase === 'lobby') hostBroadcastLobby(); });
     c.on('message', (topic, buf) => {
       const m = parse(buf); if (!m || !m.from || topic !== T + '/host') return;
       N.seen[m.from] = Date.now();
       hostHandle(m.from, m);
     });
-    // 每 4 秒檢查：20 秒沒收到心跳的玩家視為離線
+    // 90 秒沒收到心跳的玩家視為離線（手機切到背景一下不會被踢）
     N.beat = setInterval(() => {
       const now = Date.now();
-      N.players.slice(1).forEach(p => { if (now - (N.seen[p.id] || now) > 20000) hostLeft(p.id); });
-    }, 4000);
-    status(''); enterRoomUI(); hostBroadcastLobby();
+      if (document.hidden) return;
+      N.players.slice(1).forEach(p => { if (now - (N.seen[p.id] || now) > 90000) hostLeft(p.id); });
+    }, 5000);
+    status(''); loading(false); enterRoomUI();
+    if (!hs || N.phase === 'lobby') hostBroadcastLobby();
+    else hostResume();
+    saveHost();
+  }
+  // 房主重整後接續遊戲：補回計時器、重新廣播目前狀態
+  function hostResume() {
+    const H = N.H, now = Date.now();
+    if (N.phase === 'loading' || N.phase === 'starting') { H.round--; return hostNextRound(); }
+    if (N.phase === 'round' && H.lastRound) {
+      if (H.lastRound.ms) H.timer = setTimeout(hostEndRound, Math.max(0, H.lastRound.ms - (now - H.roundAt)) + 2500);
+      if (H.hurryAt) H.hurry = setTimeout(hostEndRound, Math.max(0, 15000 - (now - H.hurryAt)) + 2500);
+    }
+    broadcast(syncMsg());
+    toast('已重新連回房間');
   }
 
-  async function joinRoom(name, code) {
+  async function joinRoom(name, code, resume) {
     if (N.mq) return;
-    status('連線中…'); $('#btnJoin').disabled = true;
-    const id = 'c' + rid(), T = topicOf(code);
-    const will = { topic: T + '/host', payload: JSON.stringify({ t: 'leave', from: id }), qos: 1 };
+    status(resume ? '重新連線中…' : '連線中…'); $('#btnJoin').disabled = true;
+    const id = resume ? resume.id : 'c' + rid(), T = topicOf(code);
     // 兩台伺服器同時試，哪邊有房主回應就用哪邊
-    const conns = (await Promise.all(BROKERS.map(u => mqttConnect(u, id, will).catch(() => null)))).filter(Boolean);
-    if (!conns.length) { $('#btnJoin').disabled = false; return status('連不上連線伺服器，請稍後再試或換個網路'); }
-    let chosen = null, done = false;
-    const giveUp = msg => { if (done) return; done = true; conns.forEach(c => c.end(true)); $('#btnJoin').disabled = false; status(msg); };
-    const timer = setTimeout(() => { if (!chosen) giveUp('找不到這個房間，請確認房間碼'); }, 9000);
+    const list = resume && resume.broker ? [resume.broker] : BROKERS;
+    const conns = (await Promise.all(list.map(u => mqttConnect(u, id).catch(() => null)))).filter(Boolean);
+    if (!conns.length) { loading(false); $('#btnJoin').disabled = false; if (resume) clearSession(); return status('連不上連線伺服器，請稍後再試或換個網路'); }
+    let chosen = null, done = false, found = false, retry = null;
+    const sendJoin = c => c.publish(T + '/host', JSON.stringify({ t: 'join', name, from: id }), { qos: 1 });
+    const giveUp = msg => { if (done) return; done = true; clearInterval(retry); conns.forEach(c => c.end(true)); $('#btnJoin').disabled = false; loading(false); if (resume) clearSession(); status(msg); };
+    // 6 秒內沒看到房間標記 → 房碼錯；看到了就最多等 60 秒房主回應
+    let timer = setTimeout(() => { if (!found) giveUp('找不到這個房間，請確認房間碼'); }, 6000);
+    retry = setInterval(() => { if (!chosen) conns.forEach(sendJoin); }, 4000);
     conns.forEach(c => {
-      c.subscribe(T + '/all', { qos: 1 }, () => c.publish(T + '/host', JSON.stringify({ t: 'join', name, from: id }), { qos: 1 }));
+      c.subscribe([T + '/all', T + '/state'], { qos: 1 }, () => sendJoin(c));
       c.on('message', (topic, buf) => {
-        const m = parse(buf); if (!m || topic !== T + '/all') return;
+        const m = parse(buf); if (!m) return;
+        if (topic === T + '/state') {
+          if (m.t === 'room' && !found && !chosen) {
+            found = true; clearTimeout(timer);
+            status('已找到房間，等待房主回應…（房主的瀏覽器要開在畫面上）');
+            timer = setTimeout(() => { if (!chosen) giveUp('房主沒有回應，請房主回到遊戲畫面後再試一次'); }, 60000);
+          }
+          return;
+        }
+        if (topic !== T + '/all') return;
         if (m.to && m.to !== id) return;
         if (!chosen) {
           if (m.t === 'err' && m.to === id) { clearTimeout(timer); return giveUp(m.msg); }
-          if (m.t !== 'lobby' || !m.players.some(p => p.id === id)) return;
-          chosen = c; done = true; clearTimeout(timer);
+          const ok = (m.t === 'lobby' && m.players.some(p => p.id === id)) || (m.t === 'sync' && m.to === id);
+          if (!ok) return;
+          chosen = c; done = true; clearTimeout(timer); clearInterval(retry); loading(false);
           conns.forEach(o => o !== c && o.end(true));
-          Object.assign(N, { mq: c, T, isHost: false, myId: id, code });
+          Object.assign(N, { mq: c, T, isHost: false, myId: id, code, myName: name, broker: c.__url });
+          saveSession();
+          sendHost({ t: 'join', name }); // 確保拿到最新狀態（伺服器可能先補送舊訊息）
           N.beat = setInterval(() => sendHost({ t: 'ping' }), 5000);
+          // 重新連上（例如手機從背景回來）時跟房主報到
+          c.on('connect', () => { if (N.mq === c) sendHost({ t: 'join', name }); });
           $('#btnJoin').disabled = false; status('');
         }
         if (c !== chosen) return;
-        if (m.t === 'hostgone') { toast('房主已離開房間', 3500); leave(); return; }
+        if (m.t === 'hostgone') { toast('房主已離開房間', 3500); clearSession(); leave(); return; }
         clientHandle(m);
       });
     });
@@ -128,11 +194,15 @@
   function leave() {
     clearInterval(N.beat);
     if (N.mq) {
-      try { N.isHost ? publish(N.T + '/all', { t: 'hostgone' }) : publish(N.T + '/host', { t: 'leave', from: N.myId }); } catch (e) {}
+      try {
+        if (N.isHost) { publish(N.T + '/all', { t: 'hostgone' }); N.mq.publish(N.T + '/state', '', { qos: 1, retain: true }); }
+        else publish(N.T + '/host', { t: 'leave', from: N.myId });
+      } catch (e) {}
       const c = N.mq; setTimeout(() => { try { c.end(); } catch (e) {} }, 300);
     }
     if (N.H) clearTimers();
-    Object.assign(N, { mq: null, isHost: false, players: [], phase: 'none', H: null, seen: {} });
+    clearSession();
+    Object.assign(N, { mq: null, isHost: false, players: [], phase: 'none', H: null, seen: {}, gone: {} });
     UI.endRoundUI(); loading(false); show('home');
     history.replaceState(null, '', location.pathname);
   }
@@ -161,13 +231,47 @@
   /* ---------- 傳訊 ---------- */
   function sendHost(msg) { if (N.isHost) hostHandle(N.myId, msg); else publish(N.T + '/host', Object.assign({ from: N.myId }, msg)); }
   function sendTo(pid, msg) { if (pid === N.myId) clientHandle(msg); else publish(N.T + '/all', Object.assign({ to: pid }, msg)); }
-  function broadcast(msg) { publish(N.T + '/all', msg); clientHandle(msg); }
+  function broadcast(msg) {
+    publish(N.T + '/all', msg);
+    const H = N.H;
+    if (N.isHost && H) {
+      if (msg.t === 'start') H.startMsg = msg;
+      if (msg.t === 'round') { H.lastRound = msg; H.roundAt = Date.now(); H.hurryAt = 0; }
+      if (msg.t === 'hurry') H.hurryAt = Date.now();
+      if (msg.t === 'result') H.lastResult = msg;
+    }
+    clientHandle(msg);
+    saveHost();
+  }
+  // 給重連玩家的完整狀態
+  function syncMsg() {
+    const H = N.H, m = { t: 'sync', lobby: { t: 'lobby', players: N.players, settings: N.settings, mode: N.mode }, phase: N.phase };
+    if (H && N.phase !== 'lobby') {
+      m.start = Object.assign({}, H.startMsg, { players: N.players });
+      if (N.phase === 'round' && H.lastRound) {
+        const r = Object.assign({}, H.lastRound, { totals: H.totals, hp: H.hp, alive: [...H.alive] }), now = Date.now();
+        let left = r.ms ? r.ms - (now - H.roundAt) : 0;
+        if (H.hurryAt) { const hl = 15000 - (now - H.hurryAt); left = left ? Math.min(left, hl) : hl; }
+        r.ms = (r.ms || H.hurryAt) ? Math.max(3000, left) : 0;
+        m.round = r; m.guessed = Object.keys(H.guesses || {});
+      }
+      if ((N.phase === 'result' || N.phase === 'final') && H.lastResult) m.result = H.lastResult;
+    }
+    return m;
+  }
   function hostBroadcastLobby() { broadcast({ t: 'lobby', players: N.players, settings: N.settings, mode: N.mode }); }
 
   /* ---------- 房主邏輯 ---------- */
   function hostHandle(pid, m) {
     if (m.t === 'join') {
-      if (N.players.some(p => p.id === pid)) return hostBroadcastLobby();
+      if (N.players.some(p => p.id === pid)) return N.phase === 'lobby' ? hostBroadcastLobby() : sendTo(pid, syncMsg());
+      if (N.gone && N.gone[pid]) { // 被判定離線後又回來
+        N.players.push(N.gone[pid]); delete N.gone[pid];
+        if (N.H && N.mode === 'duel' && N.H.hp[pid] > 0) N.H.alive.add(pid);
+        toast(m.name + ' 回來了');
+        if (N.phase === 'lobby') return hostBroadcastLobby();
+        broadcast({ t: 'players', players: N.players }); return sendTo(pid, syncMsg());
+      }
       if (N.players.length >= 8) return sendTo(pid, { t: 'err', msg: '房間已滿' });
       if (N.phase !== 'lobby') return sendTo(pid, { t: 'err', msg: '遊戲已經開始，請等下一場' });
       const used = N.players.map(p => p.color);
@@ -180,6 +284,7 @@
   function hostLeft(pid) {
     const p = N.players.find(p => p.id === pid); if (!p) return;
     N.players = N.players.filter(p => p.id !== pid); delete N.seen[pid];
+    if (N.phase !== 'lobby') (N.gone = N.gone || {})[pid] = p;
     toast(p.name + ' 離開了');
     if (N.phase === 'lobby') hostBroadcastLobby();
     else if (N.H) {
@@ -288,6 +393,7 @@
       case 'players': C.players = m.players; strip(); break;
       case 'loading': UI.endRoundUI(); show('game'); loading('房主正在尋找下一個地點…'); break;
       case 'round': {
+        if (!C.settings) { sendHost({ t: 'join', name: N.myName }); break; }
         C.round = m.i; C.done = new Set(); C.alive = m.alive; C.hp = m.hp; C.totals = m.totals;
         const s = C.settings, iAlive = C.mode !== 'duel' || m.alive.includes(N.myId);
         const me = C.players.find(p => p.id === N.myId) || {};
@@ -297,12 +403,36 @@
             ? { map: TW.regionName(s.counties), round: `${m.i}・×${m.mult}`, roundLabel: '回合・倍率', score: TW.fmtNum(m.hp[N.myId] || 0), scoreLabel: '血量' }
             : { map: TW.regionName(s.counties), round: `${m.i} / ${s.rounds}`, score: TW.fmtNum(m.totals[N.myId] || 0) },
           onGuess: g => { sendHost({ t: 'guess', i: m.i, lat: g ? g.lat : null, lng: g ? g.lng : null }); UI.showWait('已送出！等待其他玩家…'); }
-        }).then(() => { strip(); if (!iAlive) { UI.showWait('你已被淘汰，觀戰中…'); } });
+        }).then(() => {
+          strip();
+          if (!iAlive) UI.showWait('你已被淘汰，觀戰中…');
+          else if (C.lockOnLoad) UI.lockGuess('已送出！等待其他玩家…');
+          C.lockOnLoad = false;
+        });
         break;
       }
       case 'guessed': C.done.add(m.pid); strip(); break;
+      case 'sync': {
+        const inGame = $('#game').classList.contains('active') || $('#result').classList.contains('active');
+        if (!m.start) { clientHandle(m.lobby); break; }
+        N.players = m.lobby.players; N.settings = m.lobby.settings; N.mode = m.lobby.mode;
+        if ($('#lobbyRoom').classList.contains('hidden')) enterRoomUI();
+        // 已經在同一回合的畫面就不重來，只更新狀態
+        if (m.round && inGame && C.round === m.round.i && $('#game').classList.contains('active')) {
+          (m.guessed || []).forEach(id => C.done.add(id)); C.players = m.start.players; strip(); break;
+        }
+        if (m.result && inGame && C.round === m.result.i && $('#result').classList.contains('active')) break;
+        clientHandle(m.start);
+        if (m.round) {
+          C.lockOnLoad = (m.guessed || []).includes(N.myId);
+          clientHandle(m.round);
+          (m.guessed || []).forEach(id => C.done.add(id));
+        } else if (m.result) { C.round = m.result.i; clientHandle(m.result); }
+        else if (m.phase === 'loading' || m.phase === 'starting') loading('房主正在尋找下一個地點…');
+        break;
+      }
       case 'hurry': if (m.by !== N.myId) UI.setHurry(m.ms); break;
-      case 'result': N.phase = m.final ? 'final' : 'result'; if (N.isHost) N.phase = m.final ? 'final' : 'result'; showMultiResult(m); break;
+      case 'result': C.round = m.i; N.phase = m.final ? 'final' : 'result'; if (N.isHost) N.phase = m.final ? 'final' : 'result'; showMultiResult(m); break;
     }
   }
 
@@ -338,4 +468,19 @@
       <div class="r-actions">${N.isHost ? `<button class="btn primary big" id="rNext">${m.final ? '回大廳' : '下一回合'}</button>` : `<span class="hint">等待房主${m.final ? '回大廳' : '開始下一回合'}…</span>`}</div>`);
     if (N.isHost) $('#rNext').onclick = () => sendHost({ t: 'next' });
   }
+
+  // 手機從背景回來：補連線、跟房主重新報到
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !N.mq) return;
+    if (!N.mq.connected) { try { N.mq.reconnect(); } catch (e) {} }
+    if (N.isHost) { if (N.phase === 'lobby') hostBroadcastLobby(); }
+    else sendHost({ t: 'join', name: N.myName });
+  });
+  // 重新整理後自動回到原本的房間
+  (function tryResume() {
+    const s = loadSession(); if (!s) return;
+    openLobby(s.mode || 'party');
+    loading('重新連回房間 ' + s.code + '…');
+    if (s.host) createRoom(s.name, s); else joinRoom(s.name, s.code, s);
+  })();
 })();

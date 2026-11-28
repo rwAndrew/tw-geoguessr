@@ -210,6 +210,7 @@
     if (!G.timerInt || d < G.deadline) startTimer(d);
     toast('有人已經猜了！剩 ' + Math.round(ms / 1000) + ' 秒');
   }
+  function lockGuess(text) { G.submitted = true; stopTimer(); $('#btnGuess').disabled = true; showWait(text); }
   function showWait(text) { const w = $('#waitMsg'); w.textContent = text; w.classList.toggle('hidden', !text); }
   function endRoundUI() { G.opts = null; stopTimer(); showWait(''); }
 
@@ -375,5 +376,5 @@
   };
 
   window.UI = { $, $$, esc, show, toast, loading, defaultSettings, mountSettings, startRound, setHurry,
-    showWait, endRoundUI, renderPlayerStrip, drawResult, setPanel, submitGuess };
+    showWait, lockGuess, endRoundUI, renderPlayerStrip, drawResult, setPanel, submitGuess };
 })();
