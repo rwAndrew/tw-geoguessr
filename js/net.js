@@ -71,9 +71,10 @@
       if (v && !c.connected) { c.connected = true; emit('connect'); }
       else if (!v && c.connected) { c.connected = false; emit('close'); }
     };
-    db.ref('.info/serverTimeOffset').once('value', s => { offset = s.val() || 0; });
+    const offRef = db.ref('.info/serverTimeOffset'), onOff = s => { offset = s.val() || 0; };
+    offRef.on('value', onOff);
     const c = {
-      connected: false, isFirebase: true,
+      connected: false, isFirebase: true, getOffset: () => offset,
       on(e, f) { (h[e] = h[e] || []).push(f); return c; },
       once(e, f) { (once[e] = once[e] || []).push(f); return c; },
       subscribe(topics) {
@@ -99,7 +100,7 @@
         return c;
       },
       reconnect() { try { db.goOnline(); } catch (e) {} },
-      end() { subs.forEach(off => off()); subs.clear(); connRef.off('value', onConn); c.connected = false; }
+      end() { subs.forEach(off => off()); subs.clear(); connRef.off('value', onConn); offRef.off('value', onOff); c.connected = false; }
     };
     connRef.on('value', onConn);
     return c;
@@ -153,6 +154,16 @@
   }
   const publish = (topic, msg) => N.mq && Mesh.publish(topic, msg);
 
+  /* ---------- 共用時鐘：回合開始/結束用同一個時間點，所有人同步 ---------- */
+  let estOffset = null;
+  function fbOffset() { const fb = Mesh.clients.find(c => c.isFirebase && c.connected); return fb ? fb.getOffset() : null; }
+  function serverNow() {
+    if (N.isHost) return Date.now() + (fbOffset() || 0);
+    if (N.hostFb) { const o = fbOffset(); if (o != null) return Date.now() + o; }  // 雙方都對準 Firebase 伺服器時間
+    return Date.now() + (estOffset || 0);                                       // 否則用房主訊息的時間戳估計
+  }
+  const toLocal = t => t - (serverNow() - Date.now());
+
   /* ---------- 斷線重連：把房間資訊存在瀏覽器，重整或斷線後自動回到房間 ---------- */
   const SKEY = 'twgeo_session', HKEY = 'twgeo_hoststate';
   function saveSession() {
@@ -169,7 +180,7 @@
     const H = N.H;
     const hv = JSON.stringify({ players: N.players, settings: N.settings, mode: N.mode, phase: N.phase, gone: N.gone,
       H: H && { round: H.round, used: [...H.used], scale: H.scale, totals: H.totals, hp: H.hp, alive: [...H.alive], hist: H.hist, loc: H.loc,
-        guesses: H.guesses, hurried: H.hurried, startMsg: H.startMsg, lastRound: H.lastRound, roundAt: H.roundAt, hurryAt: H.hurryAt, lastResult: H.lastResult } });
+        guesses: H.guesses, hurried: H.hurried, startMsg: H.startMsg, lastRound: H.lastRound, hurryUntil: H.hurryUntil, lastResult: H.lastResult } });
     sessionStorage.setItem(HKEY, hv); localStorage.setItem(HKEY, hv);
     saveSession();
   }
@@ -217,11 +228,11 @@
   }
   // 房主重整後接續遊戲：補回計時器、重新廣播目前狀態
   function hostResume() {
-    const H = N.H, now = Date.now();
+    const H = N.H;
     if (N.phase === 'loading' || N.phase === 'starting') { H.round--; return hostNextRound(); }
     if (N.phase === 'round' && H.lastRound) {
-      if (H.lastRound.ms) H.timer = setTimeout(hostEndRound, Math.max(0, H.lastRound.ms - (now - H.roundAt)) + 2500);
-      if (H.hurryAt) H.hurry = setTimeout(hostEndRound, Math.max(0, 15000 - (now - H.hurryAt)) + 2500);
+      if (H.lastRound.deadline) H.timer = setTimeout(hostEndRound, Math.max(0, H.lastRound.deadline - serverNow()) + 1500);
+      if (H.hurryUntil) H.hurry = setTimeout(hostEndRound, Math.max(0, H.hurryUntil - serverNow()) + 1500);
     }
     broadcast(syncMsg());
     toast('已重新連回房間');
@@ -229,6 +240,7 @@
 
   async function joinRoom(name, code, resume) {
     if (N.mq) return;
+    estOffset = null;
     status(resume ? '重新連線中…' : '連線中…'); $('#btnJoin').disabled = true;
     const id = resume ? resume.id : 'c' + rid(), T = topicOf(code);
     let joined = false, done = false, found = false, timer = null, retry = null;
@@ -313,14 +325,18 @@
 
   /* ---------- 傳訊 ---------- */
   function sendHost(msg) { if (N.isHost) hostHandle(N.myId, msg); else publish(N.T + '/host', Object.assign({ from: N.myId }, msg)); }
-  function sendTo(pid, msg) { if (pid === N.myId) clientHandle(msg); else publish(N.T + '/all', Object.assign({ to: pid }, msg)); }
+  function sendTo(pid, msg) {
+    if (pid === N.myId) return clientHandle(msg);
+    publish(N.T + '/all', Object.assign({ to: pid }, msg, N.isHost ? { now: serverNow(), fb: fbOffset() != null } : {}));
+  }
   function broadcast(msg) {
+    if (N.isHost) { msg.now = serverNow(); msg.fb = fbOffset() != null; }
     publish(N.T + '/all', msg);
     const H = N.H;
     if (N.isHost && H) {
       if (msg.t === 'start') H.startMsg = msg;
-      if (msg.t === 'round') { H.lastRound = msg; H.roundAt = Date.now(); H.hurryAt = 0; }
-      if (msg.t === 'hurry') H.hurryAt = Date.now();
+      if (msg.t === 'round') { H.lastRound = msg; H.hurryUntil = 0; }
+      if (msg.t === 'hurry') H.hurryUntil = msg.until;
       if (msg.t === 'result') H.lastResult = msg;
     }
     clientHandle(msg);
@@ -332,10 +348,7 @@
     if (H && N.phase !== 'lobby') {
       m.start = Object.assign({}, H.startMsg, { players: N.players });
       if (N.phase === 'round' && H.lastRound) {
-        const r = Object.assign({}, H.lastRound, { totals: H.totals, hp: H.hp, alive: [...H.alive] }), now = Date.now();
-        let left = r.ms ? r.ms - (now - H.roundAt) : 0;
-        if (H.hurryAt) { const hl = 15000 - (now - H.hurryAt); left = left ? Math.min(left, hl) : hl; }
-        r.ms = (r.ms || H.hurryAt) ? Math.max(3000, left) : 0;
+        const r = Object.assign({}, H.lastRound, { totals: H.totals, hp: H.hp, alive: [...H.alive], hurryUntil: H.hurryUntil || 0 });
         m.round = r; m.guessed = Object.keys(H.guesses || {});
       }
       if ((N.phase === 'result' || N.phase === 'final') && H.lastResult) m.result = H.lastResult;
@@ -392,16 +405,17 @@
   async function hostNextRound() {
     const H = N.H, s = N.settings;
     H.round++; N.phase = 'loading';
-    broadcast({ t: 'loading' });
     let loc;
     try { loc = (H.next && await H.next) || await TW.findLocation(s.counties, { used: H.used }); }
     catch (e) { toast(e.message); broadcast({ t: 'err', msg: '房主找不到地點：' + e.message }); N.phase = 'lobby'; hostBroadcastLobby(); return; }
     H.next = TW.findLocation(s.counties, { used: H.used }).catch(() => null);
     H.loc = loc; H.guesses = {}; H.hurried = false; N.phase = 'round';
     const ms = (s.time || 0) * 1000;
-    broadcast({ t: 'round', i: H.round, loc, ms, mult: N.mode === 'duel' ? mult(H.round) : 1, totals: H.totals, hp: H.hp, alive: [...H.alive] });
+    // 約定約 3 秒後同時開始：大家先在倒數中載入街景，時間到一起揭曉
+    const startAt = serverNow() + (H.round === 1 ? 3800 : 3300), deadline = ms ? startAt + ms : 0;
+    broadcast({ t: 'round', i: H.round, loc, ms, startAt, deadline, mult: N.mode === 'duel' ? mult(H.round) : 1, totals: H.totals, hp: H.hp, alive: [...H.alive] });
     clearTimers();
-    if (ms) H.timer = setTimeout(hostEndRound, ms + 2500);
+    if (deadline) H.timer = setTimeout(hostEndRound, deadline - serverNow() + 1500);
   }
   function activeIds() { return N.players.map(p => p.id).filter(id => N.mode !== 'duel' || N.H.alive.has(id)); }
   function hostGuess(pid, m) {
@@ -413,8 +427,9 @@
     broadcast({ t: 'guessed', pid });
     if (N.mode === 'duel' && !H.hurried && g) {
       H.hurried = true;
-      broadcast({ t: 'hurry', ms: 15000, by: pid });
-      clearTimeout(H.hurry); H.hurry = setTimeout(hostEndRound, 17500);
+      const until = serverNow() + 15000;
+      broadcast({ t: 'hurry', until, by: pid });
+      clearTimeout(H.hurry); H.hurry = setTimeout(hostEndRound, 16500);
     }
     checkAllGuessed();
   }
@@ -458,6 +473,11 @@
   }
 
   function clientHandle(m) {
+    if (!N.isHost && m.now) { // 依房主時間戳估計時鐘差（取延遲最小的樣本）
+      N.hostFb = !!m.fb;
+      const smp = m.now - Date.now();
+      if (estOffset == null || smp > estOffset || estOffset - smp > 5000) estOffset = smp;
+    }
     switch (m.t) {
       case 'lobby':
         N.players = m.players; N.settings = m.settings; N.mode = m.mode;
@@ -480,8 +500,11 @@
         C.round = m.i; C.done = new Set(); C.alive = m.alive; C.hp = m.hp; C.totals = m.totals;
         const s = C.settings, iAlive = C.mode !== 'duel' || m.alive.includes(N.myId);
         const me = C.players.find(p => p.id === N.myId) || {};
+        const startLocal = m.startAt ? toLocal(m.startAt) : Date.now();
+        let dl = m.deadline ? toLocal(m.deadline) : 0;
+        if (m.hurryUntil) { const hu = toLocal(m.hurryUntil); dl = dl ? Math.min(dl, hu) : hu; }
         UI.startRound({
-          loc: m.loc, time: m.ms / 1000, move: s.move, counties: s.counties, guessMode: 'point', color: me.color, multi: true,
+          loc: m.loc, time: m.startAt ? 0 : (m.ms || 0) / 1000, startAt: startLocal, deadline: dl, move: s.move, counties: s.counties, guessMode: 'point', color: me.color, multi: true,
           hud: C.mode === 'duel'
             ? { map: TW.regionName(s.counties), round: `${m.i}・×${m.mult}`, roundLabel: '回合・倍率', score: TW.fmtNum(m.hp[N.myId] || 0), scoreLabel: '血量' }
             : { map: TW.regionName(s.counties), round: `${m.i} / ${s.rounds}`, score: TW.fmtNum(m.totals[N.myId] || 0) },
@@ -496,6 +519,7 @@
       }
       case 'guessed': C.done.add(m.pid); strip(); break;
       case 'sync': {
+        [m.lobby, m.start, m.round, m.result].forEach(x => { if (x) delete x.now; }); // 內含舊訊息的時間戳，不可拿來校時
         const inGame = $('#game').classList.contains('active') || $('#result').classList.contains('active');
         if (!m.start) { clientHandle(m.lobby); break; }
         N.players = m.lobby.players; N.settings = m.lobby.settings; N.mode = m.lobby.mode;
@@ -514,7 +538,7 @@
         else if (m.phase === 'loading' || m.phase === 'starting') loading('房主正在尋找下一個地點…');
         break;
       }
-      case 'hurry': if (m.by !== N.myId) UI.setHurry(m.ms); break;
+      case 'hurry': if (m.by !== N.myId) UI.setHurryUntil(m.until ? toLocal(m.until) : Date.now() + (m.ms || 15000)); break;
       case 'result': C.round = m.i; N.phase = m.final ? 'final' : 'result'; if (N.isHost) N.phase = m.final ? 'final' : 'result'; showMultiResult(m); break;
     }
   }

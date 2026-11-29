@@ -347,3 +347,17 @@ path.area-in{animation:fadeIn .7s ease}
   *,*::before,*::after{animation:none!important;transition:none!important}
   .round-intro{display:none}
 }
+
+/* 多人同步倒數 */
+.countdown{position:absolute;inset:0;z-index:90;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  background:radial-gradient(ellipse at center,rgba(42,27,110,.92),rgba(15,12,54,.97));animation:fadeIn .25s ease}
+.countdown.out{animation:cdOut .38s ease forwards}
+@keyframes cdOut{to{opacity:0;transform:scale(1.06)}}
+.cd-title{font-size:clamp(28px,6vw,52px);font-weight:900;font-style:italic;letter-spacing:3px}
+.cd-sub{color:var(--accent);font-weight:800;letter-spacing:3px}
+.cd-num{font-size:clamp(90px,22vw,170px);font-weight:900;font-style:italic;line-height:1.05;color:#fff;font-variant-numeric:tabular-nums;
+  text-shadow:0 0 40px rgba(255,212,59,.45);margin-top:10px}
+.cd-num.word{font-size:clamp(48px,12vw,96px);color:var(--accent)}
+.cd-num.tick{animation:cdTick .8s cubic-bezier(.2,.8,.2,1)}
+@keyframes cdTick{0%{transform:scale(1.6);opacity:0}25%{transform:scale(1);opacity:1}100%{transform:scale(.92);opacity:.85}}
+.cd-hint{color:var(--muted);font-size:13px;margin-top:8px}

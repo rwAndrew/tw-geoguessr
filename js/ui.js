@@ -127,10 +127,20 @@
         else selectArea(lat, lng, TW.townAtOrNear(lat, lng, G.opts.county));
       }
     });
-    const wrap = $('#mapWrap');
-    wrap.addEventListener('transitionend', () => G.map.invalidateSize());
-    wrap.addEventListener('mouseenter', () => setTimeout(() => G.map.invalidateSize(), 220));
+    const wrap = $('#mapWrap'), el = $('#guessMap');
+    // 使用者自己拖曳/縮放過就不再自動對準
+    G.map.on('dragstart', () => { G.userMoved = true; });
+    el.addEventListener('wheel', () => { G.userMoved = true; }, { passive: true });
+    el.addEventListener('touchstart', e => { if (e.touches.length > 1) G.userMoved = true; }, { passive: true });
+    wrap.addEventListener('transitionend', () => { G.map.invalidateSize(); refit(); });
+    wrap.addEventListener('mouseenter', () => setTimeout(() => { G.map.invalidateSize(); refit(); }, 220));
     setSize(G.size);
+  }
+  // 地圖大小改變（手機打開、桌機滑入放大）時，若還沒放標記也沒自己移動，重新對準出題範圍
+  function refit() {
+    if (!G.map || !G.fitB || G.guess || G.userMoved) return;
+    const sz = G.map.getSize(); if (sz.x < 50 || sz.y < 50) return;
+    G.map.fitBounds(G.fitB, { padding: [16, 16], animate: false });
   }
   function setSize(n) {
     G.size = Math.max(0, Math.min(3, n)); localStorage.setItem('twgeo_mapsize', G.size);
@@ -162,32 +172,71 @@
    * opts: { loc, hud:{map,round,roundLabel,score,scoreLabel}, time, move, guessMode:'point'|'county'|'town',
    *         counties, county, color, onGuess(guess|null), onLoadError(err) }
    */
+  /* 多人同步開場：倒數到約定時間，所有人同時揭曉街景 */
+  const CD = {
+    timer: null,
+    start(title, sub, at) {
+      const el = $('#countdown'), num = $('.cd-num', el);
+      $('.cd-title', el).textContent = title; $('.cd-sub', el).textContent = sub || '';
+      el.classList.remove('hidden', 'out');
+      let last = null; clearInterval(this.timer);
+      const tick = () => {
+        const left = at - Date.now();
+        const txt = left > 0 ? String(Math.min(9, Math.ceil(left / 1000))) : (G.panoReady ? '開始' : '載入中');
+        if (txt !== last) { last = txt; num.textContent = txt; num.classList.toggle('word', left <= 0); num.classList.remove('tick'); void num.offsetWidth; num.classList.add('tick'); }
+      };
+      tick(); this.timer = setInterval(tick, 80);
+    },
+    async finish(at) {
+      while (Date.now() < at) await new Promise(r => setTimeout(r, Math.min(80, at - Date.now())));
+      clearInterval(this.timer);
+      const el = $('#countdown'), num = $('.cd-num', el);
+      num.textContent = '開始'; num.classList.add('word');
+      el.classList.add('out'); await FX.wait(380);
+      el.classList.add('hidden'); el.classList.remove('out');
+    },
+    stop() { clearInterval(this.timer); $('#countdown').classList.add('hidden'); }
+  };
+
+  /**
+   * 開始一回合
+   * opts: { loc, hud:{map,round,roundLabel,score,scoreLabel}, time, startAt?, deadline?, move, guessMode:'point'|'county'|'town',
+   *         counties, county, color, onGuess(guess|null), onSkip? }
+   *  startAt/deadline 為本機時間戳（多人同步用）
+   */
   async function startRound(opts) {
-    G.opts = opts; G.guess = null; G.submitted = false; G.startId = opts.loc.id;
+    G.opts = opts; G.guess = null; G.submitted = false; G.startId = opts.loc.id; G.userMoved = false; G.panoReady = false;
     if (!opts.multi) renderPlayerStrip([]);
     stopTimer(); $('#waitMsg').classList.add('hidden'); setMobileMap(false);
-    show('game'); loading('載入街景…');
+    show('game');
+    const h = opts.hud;
+    const sync = opts.startAt && opts.startAt > Date.now() + 400;
+    if (sync) { loading(false); CD.start(`${h.roundLabel || '回合'} ${h.round}`, h.map, opts.startAt); }
+    else loading('載入街景…');
     ensureGuessMap();
     applyMove(opts.move);
     $('#btnSkip').classList.toggle('hidden', !opts.onSkip);
-    await loadPano(opts.loc);
-    loading(false);
-    // HUD
-    const h = opts.hud;
+    // HUD 與地圖先準備好，揭曉時就能直接玩
     $('#hudMap').textContent = h.map; $('#hudRoundLabel').textContent = h.roundLabel || '回合';
     $('#hudRound').textContent = h.round; $('#hudScoreLabel').textContent = h.scoreLabel || '分數'; $('#hudScore').textContent = h.score;
-    // 地圖
     if (G.marker) { G.marker.remove(); G.marker = null; }
     if (G.layer) { G.layer.remove(); G.layer = null; }
     const b = $('#btnGuess'); b.disabled = true; b.classList.remove('ready');
     b.textContent = opts.guessMode === 'point' ? '在地圖上放置標記' : opts.guessMode === 'county' ? '在地圖上點選縣市' : '在地圖上點選鄉鎮市區';
     if (opts.guessMode === 'county') G.layer = L.geoJSON(TW.countyGeo(opts.counties), { style: () => areaStyle(false), interactive: false }).addTo(G.map);
     if (opts.guessMode === 'town') G.layer = L.geoJSON(TW.townGeo(opts.county), { style: () => areaStyle(false), interactive: false }).addTo(G.map);
-    G.map.invalidateSize();
-    G.map.fitBounds(TW.focusBounds(opts.guessMode === 'town' ? [opts.county] : opts.counties), { padding: [16, 16] });
-    if (opts.time > 0) startTimer(Date.now() + opts.time * 1000);
+    G.fitB = TW.focusBounds(opts.guessMode === 'town' ? [opts.county] : opts.counties);
+    G.map.invalidateSize(); refit();
+    await loadPano(opts.loc);
+    G.panoReady = true;
+    if (G.opts !== opts) return;
+    if (sync) await CD.finish(opts.startAt); else loading(false);
+    if (G.opts !== opts) return;
+    G.map.invalidateSize(); refit();
+    if (opts.deadline) startTimer(opts.deadline);
+    else if (opts.time > 0) startTimer(Date.now() + opts.time * 1000);
     else $('#timer').classList.add('hidden');
-    if (!opts.noIntro) FX.roundIntro(`${h.roundLabel || '回合'} ${h.round}`, h.map);
+    if (!sync && !opts.noIntro) FX.roundIntro(`${h.roundLabel || '回合'} ${h.round}`, h.map);
   }
   function submitGuess() {
     if (G.submitted || !G.opts) return;
@@ -207,6 +256,11 @@
     tick(); G.timerInt = setInterval(tick, 250);
   }
   function stopTimer(hide = true) { clearInterval(G.timerInt); G.timerInt = null; if (hide) $('#timer').classList.add('hidden'); }
+  function setHurryUntil(t) {
+    if (G.submitted || !G.opts) return;
+    if (!G.timerInt || t < G.deadline) startTimer(t);
+    toast('有人已經猜了！剩 ' + Math.max(1, Math.round((t - Date.now()) / 1000)) + ' 秒');
+  }
   function setHurry(ms) {
     if (G.submitted || !G.opts) return;
     const d = Date.now() + ms;
@@ -215,7 +269,7 @@
   }
   function lockGuess(text) { G.submitted = true; stopTimer(); $('#btnGuess').disabled = true; showWait(text); }
   function showWait(text) { const w = $('#waitMsg'); w.textContent = text; w.classList.toggle('hidden', !text); }
-  function endRoundUI() { G.opts = null; stopTimer(); showWait(''); }
+  function endRoundUI() { G.opts = null; stopTimer(); showWait(''); CD.stop(); }
 
   function renderPlayerStrip(list) { // [{name,color,done,hp,dead}]
     const prev = renderPlayerStrip.prev || {}; renderPlayerStrip.prev = {};
@@ -234,7 +288,7 @@
   function setMobileMap(open) {
     $('#mapWrap').classList.toggle('open', open); $('#game').classList.toggle('map-open', open);
     $('#btnMapMobile').innerHTML = open ? IC.ic('x') + '收起地圖' : IC.ic('target') + '猜位置';
-    setTimeout(() => G.map && G.map.invalidateSize(), 50);
+    setTimeout(() => { if (G.map) { G.map.invalidateSize(); if (open) refit(); } }, 60);
   }
   setMobileMap(false);
   $('#btnMapMobile').onclick = () => setMobileMap(!$('#mapWrap').classList.contains('open'));
@@ -394,5 +448,5 @@
   };
 
   window.UI = { $, $$, esc, show, toast, loading, defaultSettings, mountSettings, startRound, setHurry,
-    showWait, lockGuess, endRoundUI, renderPlayerStrip, drawResult, setPanel, submitGuess };
+    showWait, lockGuess, endRoundUI, setHurryUntil, renderPlayerStrip, drawResult, setPanel, submitGuess };
 })();
