@@ -169,12 +169,25 @@
   function saveSession() {
     if (!N.mq) return;
     const v = JSON.stringify({ ts: Date.now(), code: N.code, id: N.myId, name: N.myName, host: N.isHost, mode: N.mode });
-    sessionStorage.setItem(SKEY, v); localStorage.setItem(SKEY, v); // 分頁內重整用 sessionStorage；分頁被系統關掉再開用 localStorage
+    sessionStorage.setItem(SKEY, v); localStorage.setItem(SKEY, v); localStorage.setItem(AKEY, JSON.stringify({ tab: TAB, ts: Date.now() }));
+  }
+  // 分頁心跳：在房間裡的分頁每 3 秒標記一次「還活著」，避免同一瀏覽器的新分頁搶走它的身分
+  const TAB = 't' + Math.random().toString(36).slice(2, 9), AKEY = 'twgeo_alive';
+  setInterval(() => { if (N.mq) localStorage.setItem(AKEY, JSON.stringify({ tab: TAB, ts: Date.now() })); }, 3000);
+  function otherTabAlive() {
+    try { const a = JSON.parse(localStorage.getItem(AKEY)); return a && a.tab !== TAB && Date.now() - a.ts < 7000; } catch (e) { return false; }
   }
   function loadSession() {
-    try { const v = JSON.parse(sessionStorage.getItem(SKEY) || localStorage.getItem(SKEY)); return v && Date.now() - v.ts < 3 * 3600e3 ? v : null; } catch (e) { return null; }
+    try {
+      let v = JSON.parse(sessionStorage.getItem(SKEY));          // 同一分頁重整：一定接回
+      if (!v && !otherTabAlive()) v = JSON.parse(localStorage.getItem(SKEY)); // 分頁被關掉後重開：沒有其他分頁在用才接回
+      return v && Date.now() - v.ts < 3 * 3600e3 ? v : null;
+    } catch (e) { return null; }
   }
-  function clearSession() { [sessionStorage, localStorage].forEach(st => { st.removeItem(SKEY); st.removeItem(HKEY); }); }
+  function clearSession() {
+    sessionStorage.removeItem(SKEY); sessionStorage.removeItem(HKEY);
+    if (!otherTabAlive()) { localStorage.removeItem(SKEY); localStorage.removeItem(HKEY); }
+  }
   function saveHost() {
     if (!N.isHost || !N.mq) return;
     const H = N.H;
@@ -587,6 +600,9 @@
   // 重新整理後自動回到原本的房間
   (function tryResume() {
     const s = loadSession(); if (!s) return;
+    // 用邀請連結開了別的房間，就不要自動回到舊房間
+    const linkRoom = (new URLSearchParams(location.search).get('room') || '').toUpperCase();
+    if (linkRoom && linkRoom !== s.code) return;
     openLobby(s.mode || 'party');
     loading('重新連回房間 ' + s.code + '…');
     if (s.host) createRoom(s.name, s); else joinRoom(s.name, s.code, s);
