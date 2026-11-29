@@ -397,3 +397,9 @@ path.area-in{animation:fadeIn .7s ease}
 .kick .ic{width:12px;height:12px}
 .pchip.kickable{cursor:pointer}
 .pchip.kickable:hover{border-color:#ff8787}
+
+/* Logo */
+.logo-img{width:38px;height:38px;object-fit:contain;filter:drop-shadow(0 4px 10px rgba(255,80,170,.35));transition:transform .25s cubic-bezier(.3,1.6,.5,1)}
+.logo:hover .logo-img{transform:translateY(-3px) rotate(-6deg)}
+.invite-logo{width:72px;height:72px;object-fit:contain;filter:drop-shadow(0 8px 18px rgba(255,80,170,.4));animation:logoBob 3s ease-in-out infinite}
+@keyframes logoBob{50%{transform:translateY(-5px)}}

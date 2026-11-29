@@ -25,7 +25,7 @@
   const ic = (name, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name] || ''}</svg>`;
   // 結果地圖上的正確位置旗標
   const flag = n => `<svg class="flag-svg" viewBox="0 0 34 40" width="34" height="40"><path d="M8 37V5" stroke="#fff" stroke-width="5" stroke-linecap="round"/><path d="M8 37V5" stroke="#1d1640" stroke-width="2.2" stroke-linecap="round"/><path d="M9 5.5h18.5l-4.3 6.3 4.3 6.3H9z" fill="#ff5252" stroke="#fff" stroke-width="2.2" stroke-linejoin="round"/>${n ? `<circle cx="26" cy="31" r="7" fill="#1d1640" stroke="#fff" stroke-width="2"/><text x="26" y="34.6" text-anchor="middle" font-size="10" font-weight="900" fill="#fff" font-family="system-ui">${n}</text>` : ''}</svg>`;
-  const logo = '<svg class="logo-svg" viewBox="0 0 40 40" width="34" height="34"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe066"/><stop offset="1" stop-color="#ffb01f"/></linearGradient></defs><circle cx="20" cy="20" r="18" fill="url(#lg)"/><path d="M20 31s-7.5-6.8-7.5-12.5a7.5 7.5 0 0 1 15 0C27.5 24.2 20 31 20 31z" fill="#2a1b6e"/><circle cx="20" cy="18.5" r="2.8" fill="#ffd43b"/></svg>';
+  const logo = '<img class="logo-img" src="img/logo-128.png" alt="" width="36" height="36">';
   window.IC = { ic, flag, logo };
   // 把 HTML 裡的 data-ic 佔位換成圖示（放在文字前面）
   document.querySelectorAll('[data-ic]').forEach(el => el.insertAdjacentHTML('afterbegin', ic(el.dataset.ic)));
