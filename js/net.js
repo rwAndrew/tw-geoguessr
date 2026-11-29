@@ -348,7 +348,6 @@
   }
   function hostKick(pid) {
     const p = N.players.find(x => x.id === pid); if (!p) return;
-    (N.banned = N.banned || new Set()).add(pid);
     sendTo(pid, { t: 'kicked' });
     hostLeft(pid, true);
     if (N.gone) delete N.gone[pid];
@@ -393,7 +392,6 @@
   /* ---------- 房主邏輯 ---------- */
   function hostHandle(pid, m) {
     if (m.t === 'join') {
-      if (N.banned && N.banned.has(pid)) return sendTo(pid, { t: 'err', msg: '你已被房主移出這個房間' });
       if (N.players.some(p => p.id === pid)) return N.phase === 'lobby' ? hostBroadcastLobby() : sendTo(pid, syncMsg());
       if (N.gone && N.gone[pid]) { // 被判定離線後又回來
         N.players.push(N.gone[pid]); delete N.gone[pid];
@@ -561,7 +559,22 @@
         break;
       }
       case 'guessed': C.done.add(m.pid); strip(); break;
-      case 'kicked': toast('你已被房主移出房間', 4000); leave(); break;
+      case 'kicked': { // 不封鎖：被誤踢可以馬上重新加入
+        const code = N.code, name = N.myName;
+        leave();
+        $('#inviteCode').textContent = code; $('#inviteName').value = name || '';
+        $('#inviteModal .invite-card h3').textContent = '你被房主移出房間了';
+        $('#inviteJoin').textContent = '重新加入';
+        $('#inviteStatus').textContent = '如果是誤按，可以直接重新加入。';
+        $('#inviteModal').classList.remove('hidden');
+        $('#inviteJoin').onclick = () => {
+          const n = $('#inviteName').value.trim().slice(0, 12); if (!n) return;
+          localStorage.setItem('twgeo_name', n); $('#inviteModal').classList.add('hidden');
+          openLobby('party'); $('#inName').value = n; $('#inCode').value = code; joinRoom(n, code);
+        };
+        $('#inviteCancel').onclick = () => $('#inviteModal').classList.add('hidden');
+        break;
+      }
       case 'sync': {
         [m.lobby, m.start, m.round, m.result].forEach(x => { if (x) delete x.now; }); // 內含舊訊息的時間戳，不可拿來校時
         const inGame = $('#game').classList.contains('active') || $('#result').classList.contains('active');
