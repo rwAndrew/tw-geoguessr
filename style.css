@@ -361,3 +361,22 @@ path.area-in{animation:fadeIn .7s ease}
 .cd-num.tick{animation:cdTick .8s cubic-bezier(.2,.8,.2,1)}
 @keyframes cdTick{0%{transform:scale(1.6);opacity:0}25%{transform:scale(1);opacity:1}100%{transform:scale(.92);opacity:.85}}
 .cd-hint{color:var(--muted);font-size:13px;margin-top:8px}
+
+/* ===== 手機修正 ===== */
+/* 1) 首頁背景固定在畫面上，往下滑不會露出邊界 */
+.bg-deco{position:fixed}
+.topo{inset:auto;left:50%;top:50%;width:260vmax;height:260vmax;margin:-130vmax 0 0 -130vmax}
+/* 2) 「猜位置」按鈕固定在底部正中央，按下或開關地圖都不會移動；地圖面板開在它上方 */
+@media(max-width:700px){
+  #btnMapMobile{left:0;right:0;margin:0 auto;width:max-content;min-width:168px;transform:none;
+    bottom:calc(14px + env(safe-area-inset-bottom));padding:14px 28px;font-size:16px;z-index:35}
+  #game.map-open #btnMapMobile{bottom:calc(14px + env(safe-area-inset-bottom));background:rgba(20,14,60,.95);box-shadow:none}
+  #btnMapMobile:hover,#btnMapMobile:active{transform:scale(.97)}
+  .map-wrap{bottom:calc(80px + env(safe-area-inset-bottom));animation:none}
+  .map-wrap #guessMap{height:calc(100vh - 300px)!important;max-height:60vh}
+  @supports(height:100dvh){.map-wrap #guessMap{height:calc(100dvh - 300px)!important}}
+  .btn.guess{padding:15px;font-size:17px}
+  .btn.guess:active{transform:none}
+  .wait{bottom:calc(80px + env(safe-area-inset-bottom))}
+  #game.map-open .wait{display:none}
+}
