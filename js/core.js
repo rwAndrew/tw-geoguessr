@@ -79,6 +79,16 @@
     for (const n of counties) { const b = CMAP[n].bb; a = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]; }
     return [[a[1], a[0]], [a[3], a[2]]];
   }
+  // 地圖預設範圍：用出題熱點（市區/聚落）而不是行政區界，避免把山區、外島都框進來
+  function focusBounds(counties) {
+    let a = [180, 90, -180, -90];
+    for (const n of counties) for (const h of (D.hotspots[n] || [])) {
+      const dLat = h[2] / 111, dLng = h[2] / (111 * Math.cos(toRad(h[0])));
+      a = [Math.min(a[0], h[1] - dLng), Math.min(a[1], h[0] - dLat), Math.max(a[2], h[1] + dLng), Math.max(a[3], h[0] + dLat)];
+    }
+    if (a[0] > a[2]) return regionBounds(counties);
+    return [[a[1], a[0]], [a[3], a[2]]];
+  }
   // 計分尺度：以「所選縣市的出題熱點範圍」對角線為基準，類似 GeoGuessr 依地圖大小調整
   function scoreScale(counties) {
     let a = [180, 90, -180, -90];
@@ -136,6 +146,6 @@
   const fmtDist = d => d < 1 ? Math.round(d * 1000) + ' 公尺' : (d < 10 ? d.toFixed(1) : Math.round(d)) + ' 公里';
   const fmtNum = n => Math.round(n).toLocaleString('en-US');
 
-  window.TW = { ORDER, REGIONS, distKm, countyAt, townAt, countyAtOrNear, townAtOrNear, regionBounds, scoreScale, score,
+  window.TW = { ORDER, REGIONS, distKm, countyAt, townAt, countyAtOrNear, townAtOrNear, regionBounds, focusBounds, scoreScale, score,
     regionName, findLocation, svUrl, countyGeo, townGeo, fmtDist, fmtNum };
 })();

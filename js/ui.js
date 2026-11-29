@@ -137,21 +137,23 @@
     const w = $('#mapWrap'); w.classList.remove('s0', 's1', 's2', 's3'); w.classList.add('s' + G.size);
     setTimeout(() => G.map && G.map.invalidateSize(), 220);
   }
-  const pinIcon = (color, label) => L.divIcon({ className: '', iconSize: [22, 22], iconAnchor: [11, 26],
+  const pinIcon = (color, label) => L.divIcon({ className: 'mk-drop', iconSize: [22, 22], iconAnchor: [11, 26],
     html: `<div class="pin-wrap" style="--c:${color}"><div class="pin"></div>${label ? `<div class="pin-label">${esc(label)}</div>` : ''}</div>` });
-  const flagIcon = n => L.divIcon({ className: '', iconSize: [34, 40], iconAnchor: [8, 37], html: IC.flag(n) });
+  const flagIcon = n => L.divIcon({ className: 'mk-flag', iconSize: [34, 40], iconAnchor: [8, 37], html: IC.flag(n) });
 
   function placeGuess(lat, lng) {
     G.guess = { lat, lng };
     if (!G.marker) G.marker = L.marker([lat, lng], { icon: pinIcon(G.opts.color || '#ffd43b') }).addTo(G.map);
     else G.marker.setLatLng([lat, lng]);
-    const b = $('#btnGuess'); b.disabled = false; b.textContent = '猜！';
+    const el = G.marker.getElement();
+    if (el) { el.classList.remove('mk-drop'); void el.offsetWidth; el.classList.add('mk-drop'); }
+    const b = $('#btnGuess'); b.disabled = false; b.textContent = '猜！'; b.classList.add('ready');
   }
   function selectArea(lat, lng, name) {
     if (!name) return;
     G.guess = { lat, lng, county: G.opts.guessMode === 'county' ? name : G.opts.county, town: G.opts.guessMode === 'town' ? name : null };
     G.layer && G.layer.setStyle(f => areaStyle(f.properties.name === name));
-    const b = $('#btnGuess'); b.disabled = false; b.textContent = '猜：' + name;
+    const b = $('#btnGuess'); b.disabled = false; b.textContent = '猜：' + name; b.classList.add('ready');
   }
   const areaStyle = on => ({ color: on ? '#ffd43b' : '#5f3dc4', weight: on ? 3 : 1.2, fillColor: on ? '#ffd43b' : '#5f3dc4', fillOpacity: on ? .45 : .08 });
 
@@ -177,19 +179,20 @@
     // 地圖
     if (G.marker) { G.marker.remove(); G.marker = null; }
     if (G.layer) { G.layer.remove(); G.layer = null; }
-    const b = $('#btnGuess'); b.disabled = true;
+    const b = $('#btnGuess'); b.disabled = true; b.classList.remove('ready');
     b.textContent = opts.guessMode === 'point' ? '在地圖上放置標記' : opts.guessMode === 'county' ? '在地圖上點選縣市' : '在地圖上點選鄉鎮市區';
     if (opts.guessMode === 'county') G.layer = L.geoJSON(TW.countyGeo(opts.counties), { style: () => areaStyle(false), interactive: false }).addTo(G.map);
     if (opts.guessMode === 'town') G.layer = L.geoJSON(TW.townGeo(opts.county), { style: () => areaStyle(false), interactive: false }).addTo(G.map);
     G.map.invalidateSize();
-    G.map.fitBounds(TW.regionBounds(opts.guessMode === 'town' ? [opts.county] : opts.counties), { padding: [10, 10] });
+    G.map.fitBounds(TW.focusBounds(opts.guessMode === 'town' ? [opts.county] : opts.counties), { padding: [16, 16] });
     if (opts.time > 0) startTimer(Date.now() + opts.time * 1000);
     else $('#timer').classList.add('hidden');
+    if (!opts.noIntro) FX.roundIntro(`${h.roundLabel || '回合'} ${h.round}`, h.map);
   }
   function submitGuess() {
     if (G.submitted || !G.opts) return;
     G.submitted = true; stopTimer();
-    $('#btnGuess').disabled = true;
+    $('#btnGuess').disabled = true; $('#btnGuess').classList.remove('ready');
     G.opts.onGuess(G.guess);
   }
   function startTimer(deadline) {
@@ -215,7 +218,9 @@
   function endRoundUI() { G.opts = null; stopTimer(); showWait(''); }
 
   function renderPlayerStrip(list) { // [{name,color,done,hp,dead}]
-    $('#playerStrip').innerHTML = (list || []).map(p => `<div class="pchip ${p.done ? 'done' : ''} ${p.dead ? 'dead' : ''}">
+    const prev = renderPlayerStrip.prev || {}; renderPlayerStrip.prev = {};
+    (list || []).forEach(p => { p.justDone = p.done && !prev[p.name]; renderPlayerStrip.prev[p.name] = p.done; });
+    $('#playerStrip').innerHTML = (list || []).map(p => `<div class="pchip ${p.done ? 'done' : ''} ${p.justDone ? 'just' : ''} ${p.dead ? 'dead' : ''}">
       <span class="dot" style="background:${p.color}"></span>${esc(p.name)}${p.done ? IC.ic('check', 'ok') : ''}
       ${p.hp != null ? `<span class="hpbar"><i style="width:${Math.max(0, p.hp / 60)}%"></i></span>` : ''}</div>`).join('');
   }
@@ -243,7 +248,7 @@
   };
 
   /* ---------- 結算地圖 ---------- */
-  const R = { map: null, group: null };
+  const R = { map: null, group: null, token: 0 };
   function drawResult(pairs, opts = {}) { // pairs: [{loc, entries:[{name,color,lat,lng}]}]
     show('result');
     if (!R.map) {
@@ -252,31 +257,41 @@
       R.group = L.featureGroup().addTo(R.map);
     }
     R.group.clearLayers();
-    const pts = [];
+    const tok = ++R.token, pts = [];
     if (opts.areas) for (const a of opts.areas) {
       const geo = a.town ? TW.townGeo(a.county) : TW.countyGeo([a.county]);
       if (a.town) geo.features = geo.features.filter(f => f.properties.name === a.town);
-      L.geoJSON(geo, { style: { color: a.color, weight: 2, fillColor: a.color, fillOpacity: .3 } }).addTo(R.group);
+      L.geoJSON(geo, { style: { color: a.color, weight: 2, fillColor: a.color, fillOpacity: .3, className: 'area-in' } }).addTo(R.group);
     }
-    pairs.forEach((p, i) => {
-      L.marker([p.loc.lat, p.loc.lng], { icon: flagIcon(pairs.length > 1 ? i + 1 : null), zIndexOffset: 1000 }).addTo(R.group)
-        .bindPopup(`${esc(p.loc.county)} ${esc(p.loc.town || '')}<br><a href="https://www.google.com/maps/search/?api=1&query=${p.loc.lat},${p.loc.lng}" target="_blank" rel="noopener">在 Google 地圖開啟</a>`);
-      pts.push([p.loc.lat, p.loc.lng]);
-      for (const e of p.entries) {
-        if (e.lat == null) continue;
-        L.polyline([[e.lat, e.lng], [p.loc.lat, p.loc.lng]], { color: '#111', weight: 3, dashArray: '6 8', opacity: .8 }).addTo(R.group);
-        L.marker([e.lat, e.lng], { icon: pinIcon(e.color, pairs.length === 1 && p.entries.length > 1 ? e.name : null) }).addTo(R.group);
-        pts.push([e.lat, e.lng]);
-      }
-    });
-    setTimeout(() => {
+    pairs.forEach(p => { pts.push([p.loc.lat, p.loc.lng]); p.entries.forEach(e => e.lat != null && pts.push([e.lat, e.lng])); });
+    setTimeout(async () => {
       R.map.invalidateSize();
       if (opts.areas && opts.areas.length && pts.length === 1) R.map.setView(pts[0], 10);
       else if (pts.length === 1) R.map.setView(pts[0], 14);
-      else R.map.fitBounds(pts, { padding: [50, 50], maxZoom: 15 });
+      else R.map.fitBounds(pts, { padding: [60, 60], maxZoom: 15 });
+      await FX.wait(300);
+      // 依序：猜測標記落下 → 虛線延伸到正確位置 → 旗子落下
+      for (const [i, p] of pairs.entries()) {
+        if (tok !== R.token) return;
+        const ents = p.entries.filter(e => e.lat != null);
+        ents.forEach(e => L.marker([e.lat, e.lng], { icon: pinIcon(e.color, pairs.length === 1 && p.entries.length > 1 ? e.name : null) }).addTo(R.group));
+        if (ents.length) await FX.wait(200);
+        await Promise.all(ents.map(e => FX.drawLine(R.map, R.group, [e.lat, e.lng], [p.loc.lat, p.loc.lng], {}, pairs.length > 1 ? 420 : 750)));
+        if (tok !== R.token) return;
+        L.marker([p.loc.lat, p.loc.lng], { icon: flagIcon(pairs.length > 1 ? i + 1 : null), zIndexOffset: 1000 }).addTo(R.group)
+          .bindPopup(`${esc(p.loc.county)} ${esc(p.loc.town || '')}<br><a href="https://www.google.com/maps/search/?api=1&query=${p.loc.lat},${p.loc.lng}" target="_blank" rel="noopener">在 Google 地圖開啟</a>`);
+        if (pairs.length > 1) await FX.wait(100);
+      }
     }, 60);
   }
-  function setPanel(html) { $('#resultPanel').innerHTML = html; requestAnimationFrame(() => setTimeout(() => $$('#resultPanel .r-bar i').forEach(i => i.style.width = i.dataset.w), 50)); }
+  function setPanel(html) {
+    const p = $('#resultPanel');
+    p.innerHTML = html;
+    p.classList.remove('panel-in'); void p.offsetWidth; p.classList.add('panel-in');
+    $$('.rank-row, .rounds-table tr', p).forEach((r, i) => r.style.setProperty('--i', i));
+    setTimeout(() => $$('#resultPanel .r-bar i').forEach(i => i.style.width = i.dataset.w), 350);
+    FX.countAll(p, 350);
+  }
 
   /* ---------- 單人：經典 ---------- */
   let SP = null;
@@ -313,25 +328,27 @@
     const last = SP.round >= SP.s.rounds;
     drawResult([{ loc, entries: g ? [{ name: '你', color: '#ffd43b', lat: g.lat, lng: g.lng }] : [] }]);
     setPanel(`
-      <div class="r-score">${TW.fmtNum(sc)} <small>分</small></div>
+      <div class="r-score"><span data-count="${sc}">0</span> <small>分</small></div>
       <div class="r-bar"><i data-w="${sc / 50}%"></i></div>
       <div class="r-text">${g ? `你的猜測距離正確位置 <b>${TW.fmtDist(d)}</b>` : '時間到，沒有猜測'}<br>正確答案：<b>${esc(loc.county)} ${esc(loc.town)}</b></div>
       <div class="r-actions"><button class="btn primary big" id="rNext">${last ? '查看總結' : '下一回合'}</button></div>`);
     $('#rNext').onclick = () => last ? classicFinal() : nextSolo();
     $('#rNext').focus();
+    if (sc === 5000) setTimeout(() => { FX.confetti(); toast('完美！5,000 分'); }, 1300);
   }
   function classicFinal() {
     const max = SP.s.rounds * 5000;
     drawResult(SP.hist.map(h => ({ loc: h.loc, entries: h.g ? [{ name: '你', color: '#ffd43b', lat: h.g.lat, lng: h.g.lng }] : [] })));
     setPanel(`
       <div class="r-text">${esc(TW.regionName(SP.s.counties))}・${(SP.s.move === 'nmpz' ? 'NMPZ' : '可移動')}</div>
-      <div class="r-score">${TW.fmtNum(SP.total)} <small>/ ${TW.fmtNum(max)} 分</small></div>
+      <div class="r-score"><span data-count="${SP.total}">0</span> <small>/ ${TW.fmtNum(max)} 分</small></div>
       <div class="r-bar"><i data-w="${SP.total / max * 100}%"></i></div>
       <table class="rounds-table"><tr><th>#</th><th>地點</th><th>距離</th><th>分數</th></tr>
       ${SP.hist.map((h, i) => `<tr><td>${i + 1}</td><td>${esc(h.loc.county)} ${esc(h.loc.town)}</td><td>${h.g ? TW.fmtDist(h.d) : '—'}</td><td>${TW.fmtNum(h.sc)}</td></tr>`).join('')}</table>
       <div class="r-actions"><button class="btn ghost" id="rHome">回主選單</button><button class="btn primary big" id="rAgain">再玩一次</button></div>`);
     $('#rHome').onclick = () => show('home');
     $('#rAgain').onclick = () => startSolo(SP.kind, SP.s);
+    if (SP.total >= max * 0.8) setTimeout(() => FX.confetti(120), 1400);
   }
   /* ---------- 單人：縣市連勝 ---------- */
   function streakResult(loc, g) {
@@ -347,7 +364,7 @@
     setPanel(ok ? `
       <div class="verdict ok">${IC.ic('check')}答對了</div>
       <div class="r-text">這裡是 <b>${esc(loc.county)} ${esc(loc.town)}</b></div>
-      <div class="streak-big">${SP.streak}</div><div class="r-text">目前連勝・最佳 ${best}</div>
+      <div class="streak-big bump">${SP.streak}</div><div class="r-text">目前連勝・最佳 ${best}</div>
       <div class="r-actions"><button class="btn ghost" id="rHome">結束</button><button class="btn primary big" id="rNext">下一題</button></div>`
       : `
       <div class="verdict no">${IC.ic('cross')}${got ? '猜錯了' : '時間到'}</div>
@@ -356,6 +373,7 @@
       <div class="r-actions"><button class="btn ghost" id="rHome">回主選單</button><button class="btn primary big" id="rAgain">再挑戰</button></div>`);
     $('#rHome').onclick = () => show('home');
     if (ok) $('#rNext').onclick = nextSolo; else $('#rAgain').onclick = () => startSolo('streak', SP.s);
+    if (ok && SP.streak % 5 === 0) setTimeout(() => FX.confetti(), 600);
   }
 
   /* ---------- 首頁 / 設定頁 ---------- */

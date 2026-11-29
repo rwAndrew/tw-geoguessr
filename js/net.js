@@ -540,16 +540,17 @@
       const order = allIds.filter(id => m.hp[id] != null).sort((a, b) => (m.hp[b] - m.hp[a]) || ((m.guesses[b] || {}).score || 0) - ((m.guesses[a] || {}).score || 0));
       rows = order.map((id, i) => { const g = m.guesses[id], dmg = m.damage[id];
         return `<div class="rank-row ${id === N.myId ? 'me' : ''}"><span>${i + 1}</span><span class="n"><span class="dot" style="background:${pcolor(id)}"></span>${esc(pname(id))}${m.hp[id] <= 0 ? IC.ic('skull', 'dead-ic') : ''}</span>
-          <span class="t">${g ? (g.d != null ? TW.fmtDist(g.d) : '沒猜') + '・' + TW.fmtNum(g.score) + ' 分' : '淘汰'}${dmg ? ` <span class="no">-${TW.fmtNum(dmg)}</span>` : ''}</span>
+          <span class="t">${g ? (g.d != null ? TW.fmtDist(g.d) : '沒猜') + '・' + TW.fmtNum(g.score) + ' 分' : '淘汰'}${dmg ? ` <span class="no dmg">-${TW.fmtNum(dmg)}</span>` : ''}</span>
           <span class="s">${IC.ic('heart', 'hp')}${TW.fmtNum(m.hp[id])}</span></div>`; });
       head = m.final ? `<div class="r-score win">${IC.ic('trophy')}${esc(pname(m.winner))} 獲勝</div><div class="r-text">對決結束・共 ${m.i} 回合</div>`
         : `<div class="r-text">第 ${m.i} 回合・傷害倍率 ×${m.mult}・正確答案：<b>${esc(m.loc.county)} ${esc(m.loc.town)}</b></div>`;
     }
     const myG = m.guesses[N.myId];
-    const mine = !m.final && myG ? `<div class="r-score">${TW.fmtNum(myG.score)} <small>分</small></div><div class="r-bar"><i data-w="${myG.score / 50}%"></i></div>` : '';
+    const mine = !m.final && myG ? `<div class="r-score"><span data-count="${myG.score}">0</span> <small>分</small></div><div class="r-bar"><i data-w="${myG.score / 50}%"></i></div>` : '';
     UI.setPanel(`${head}${mine}<div class="rank">${rows.join('')}</div>
       <div class="r-actions">${N.isHost ? `<button class="btn primary big" id="rNext">${m.final ? '回大廳' : '下一回合'}</button>` : `<span class="hint">等待房主${m.final ? '回大廳' : '開始下一回合'}…</span>`}</div>`);
     if (N.isHost) $('#rNext').onclick = () => sendHost({ t: 'next' });
+    if (m.final) setTimeout(() => FX.confetti(120), 900);
   }
 
   // 手機從背景回來：補連線、跟房主重新報到

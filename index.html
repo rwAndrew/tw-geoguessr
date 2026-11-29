@@ -5,13 +5,14 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>台灣街景猜猜看</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <div id="app">
 
 <!-- 首頁 -->
 <section id="home" class="screen active">
+  <div class="bg-deco" aria-hidden="true"><i class="orb o1"></i><i class="orb o2"></i><i class="orb o3"></i><div class="topo"></div></div>
   <header class="topbar">
     <div class="logo"><span class="logo-mark"></span>台灣街景<b>猜猜看</b></div>
     <span></span>
@@ -109,6 +110,7 @@
     <div class="hud-box"><span id="hudScoreLabel">分數</span><b id="hudScore">0</b></div>
   </div>
   <div id="timer" class="timer hidden">0:00</div>
+  <div id="roundIntro" class="round-intro"><div class="ri-band"><div class="ri-title"></div><div class="ri-sub"></div></div></div>
   <div class="pano-tools">
     <button id="btnReturn" title="回到起點" data-ic="rotate"></button>
     <button id="btnQuit" title="離開" data-ic="x"></button>
@@ -134,7 +136,7 @@
   <div class="result-panel" id="resultPanel"></div>
 </section>
 
-<div id="loading" class="overlay hidden"><div class="spinner"></div><p id="loadingText">正在尋找地點…</p></div>
+<div id="loading" class="overlay hidden"><div class="compass"><svg viewBox="0 0 64 64" width="64" height="64"><circle cx="32" cy="32" r="29" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="3"/><g class="needle"><path d="M32 8 39 32H25z" fill="#ff5252"/><path d="M32 56 25 32h14z" fill="#fff"/></g><circle cx="32" cy="32" r="3.5" fill="#1d1640"/></svg></div><p id="loadingText">正在尋找地點…</p></div>
 
 <div id="toast" class="toast"></div>
 </div>
@@ -143,12 +145,13 @@
 <script src="vendor/mqtt.min.js"></script>
 <script src="vendor/firebase-app-compat.js"></script>
 <script src="vendor/firebase-database-compat.js"></script>
-<script src="js/firebase-config.js?v=6"></script>
-<script src="js/data.js?v=6"></script>
-<script src="js/bank.js?v=6"></script>
-<script src="js/icons.js?v=6"></script>
-<script src="js/core.js?v=6"></script>
-<script src="js/ui.js?v=6"></script>
-<script src="js/net.js?v=6"></script>
+<script src="js/firebase-config.js?v=7"></script>
+<script src="js/data.js?v=7"></script>
+<script src="js/bank.js?v=7"></script>
+<script src="js/fx.js?v=7"></script>
+<script src="js/icons.js?v=7"></script>
+<script src="js/core.js?v=7"></script>
+<script src="js/ui.js?v=7"></script>
+<script src="js/net.js?v=7"></script>
 </body>
 </html>
