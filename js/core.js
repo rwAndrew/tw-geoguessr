@@ -82,6 +82,9 @@
   // 地圖預設範圍：用出題熱點（市區/聚落）而不是行政區界，避免把山區、外島都框進來
   function focusBounds(counties) {
     let a = [180, 90, -180, -90];
+    // 有選本島縣市時，預設畫面不把金門、馬祖框進來（太遠會讓本島變很小），需要時再自己滑過去
+    const far = ['金門縣', '連江縣'], main = counties.filter(n => !far.includes(n));
+    if (main.length && main.some(n => n !== '澎湖縣')) counties = main;
     for (const n of counties) for (const h of (D.hotspots[n] || [])) {
       const dLat = h[2] / 111, dLng = h[2] / (111 * Math.cos(toRad(h[0])));
       a = [Math.min(a[0], h[1] - dLng), Math.min(a[1], h[0] - dLat), Math.max(a[2], h[1] + dLng), Math.max(a[3], h[0] + dLat)];
