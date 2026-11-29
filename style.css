@@ -232,3 +232,7 @@ input:focus{border-color:var(--accent)}
 .logo-svg{filter:drop-shadow(0 0 10px rgba(255,212,59,.35))}
 #btnMapMobile{display:none}
 @media(max-width:700px){#btnMapMobile{display:inline-flex}}
+
+.net-status{font-size:12px;margin-top:10px;color:var(--muted)}
+.net-status::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:currentColor;vertical-align:1px}
+.net-status.good{color:#8ce99a}.net-status.mid{color:#ffd43b}.net-status.bad{color:#ff8787}

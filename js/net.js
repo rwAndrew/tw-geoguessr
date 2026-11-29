@@ -48,29 +48,64 @@
 
   function genCode() { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; return Array.from({ length: 4 }, () => a[Math.random() * a.length | 0]).join(''); }
   const rid = () => Math.random().toString(36).slice(2, 10);
-  // 免費公開 MQTT 伺服器（WebSocket）。訊息經伺服器轉送，不受手機網路/NAT 限制
-  const BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt'];
-  const topicOf = code => 'twgeo/v2/' + code;
+  // 三台免費公開 MQTT 伺服器（WebSocket）。同時連全部、訊息同時發到每一台，只要雙方有任一台相通就能玩
+  const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081'];
+  const topicOf = code => 'twgeo/v3/' + code;
   const dec = new TextDecoder();
   const parse = buf => { try { return JSON.parse(typeof buf === 'string' ? buf : dec.decode(buf)); } catch (e) { return null; } };
   const status = t => { $('#joinStatus').textContent = t; };
 
-  function mqttConnect(url, id, will) {
-    return new Promise((res, rej) => {
-      const c = mqtt.connect(url, { clientId: 'twgeo_' + id, clean: false, connectTimeout: 8000, reconnectPeriod: 2000, keepalive: 30, will });
-      const t = setTimeout(() => { c.end(true); rej(new Error('timeout')); }, 9000);
-      c.__url = url;
-      c.once('connect', () => { clearTimeout(t); res(c); });
-      c.on('error', () => {});
-    });
+  const Mesh = {
+    clients: [], subs: [], handler: null, onConnect: null, seen: new Set(), seenQ: [],
+    open(id) {
+      this.close();
+      this.clients = BROKERS.map(url => {
+        const c = mqtt.connect(url, { clientId: 'twgeo_' + id, clean: false, connectTimeout: 10000, reconnectPeriod: 3000, keepalive: 30 });
+        c.on('connect', () => { if (this.subs.length) c.subscribe(this.subs, { qos: 1 }); netStatus(); this.onConnect && this.onConnect(c); });
+        c.on('close', netStatus); c.on('offline', netStatus); c.on('error', () => {});
+        c.on('message', (topic, buf) => {
+          const m = parse(buf); if (!m) return;
+          if (m.mid) { // 同一則訊息會從多台伺服器收到，用編號去重
+            if (this.seen.has(m.mid)) return;
+            this.seen.add(m.mid); this.seenQ.push(m.mid); if (this.seenQ.length > 800) this.seen.delete(this.seenQ.shift());
+          }
+          this.handler && this.handler(topic, m);
+        });
+        return c;
+      });
+    },
+    ready(ms) {
+      return new Promise(res => {
+        if (this.count()) return res(true);
+        const t = setTimeout(() => res(false), ms);
+        this.clients.forEach(c => c.once('connect', () => { clearTimeout(t); res(true); }));
+      });
+    },
+    count() { return this.clients.filter(c => c.connected).length; },
+    subscribe(topics) { this.subs = topics; this.clients.forEach(c => c.connected && c.subscribe(topics, { qos: 1 })); },
+    publish(topic, msg, retain) {
+      const p = typeof msg === 'string' ? msg : JSON.stringify(Object.assign({ mid: rid() + rid() }, msg));
+      this.clients.forEach(c => { try { c.publish(topic, p, { qos: 1, retain: !!retain }); } catch (e) {} });
+    },
+    close(graceful) {
+      const cs = this.clients; Object.assign(this, { clients: [], subs: [], handler: null, onConnect: null });
+      setTimeout(() => cs.forEach(c => { try { c.end(!graceful); } catch (e) {} }), graceful ? 500 : 0);
+      netStatus();
+    }
+  };
+  function netStatus() {
+    const el = $('#netStatus'); if (!el) return;
+    const n = Mesh.count(), tot = Mesh.clients.length;
+    el.textContent = tot ? `連線伺服器 ${n} / ${tot} 台正常` : '';
+    el.className = 'net-status ' + (n === 0 ? 'bad' : n < tot ? 'mid' : 'good');
   }
-  const publish = (topic, msg) => N.mq && N.mq.publish(topic, JSON.stringify(msg), { qos: 1 });
+  const publish = (topic, msg) => N.mq && Mesh.publish(topic, msg);
 
   /* ---------- 斷線重連：把房間資訊存在瀏覽器，重整或斷線後自動回到房間 ---------- */
   const SKEY = 'twgeo_session', HKEY = 'twgeo_hoststate';
   function saveSession() {
     if (!N.mq) return;
-    const v = JSON.stringify({ ts: Date.now(), code: N.code, id: N.myId, name: N.myName, host: N.isHost, broker: N.broker, mode: N.mode });
+    const v = JSON.stringify({ ts: Date.now(), code: N.code, id: N.myId, name: N.myName, host: N.isHost, mode: N.mode });
     sessionStorage.setItem(SKEY, v); localStorage.setItem(SKEY, v); // 分頁內重整用 sessionStorage；分頁被系統關掉再開用 localStorage
   }
   function loadSession() {
@@ -91,14 +126,17 @@
     if (N.mq) return;
     status(resume ? '重新連線中…' : '建立房間中…'); $('#btnCreate').disabled = true;
     const code = resume ? resume.code : genCode(), id = resume ? resume.id : 'h' + rid(), T = topicOf(code);
-    let c = null;
-    for (const url of (resume && resume.broker ? [resume.broker] : BROKERS)) {
-      // 不設遺囑訊息：手機切到背景時連線會暫斷，不該被當成離開
-      try { c = await mqttConnect(url, id); break; } catch (e) {}
-    }
+    Mesh.open(id);
+    Mesh.subscribe([T + '/host']);
+    Mesh.handler = (topic, m) => {
+      if (topic !== T + '/host' || !m.from || !N.isHost) return;
+      N.seen[m.from] = Date.now();
+      hostHandle(m.from, m);
+    };
+    const ok = await Mesh.ready(12000);   // 任一台連上就開房
     $('#btnCreate').disabled = false;
-    if (!c) { loading(false); if (resume) clearSession(); return status('連不上連線伺服器，請稍後再試或換個網路'); }
-    Object.assign(N, { mq: c, T, isHost: true, myId: id, code, seen: {}, gone: {}, myName: name, broker: c.__url });
+    if (!ok) { Mesh.close(); loading(false); if (resume) clearSession(); return status('連不上任何連線伺服器，請稍後再試或換個網路'); }
+    Object.assign(N, { mq: Mesh, T, isHost: true, myId: id, code, seen: {}, gone: {}, myName: name });
     N.players = [{ id, name, color: COLORS[0] }];
     N.settings = N.settings || UI.defaultSettings();
     N.phase = 'lobby';
@@ -110,22 +148,17 @@
       else if (N.phase !== 'lobby') N.phase = 'lobby';
       const now = Date.now(); N.players.forEach(p => N.seen[p.id] = now);
     }
-    c.subscribe(T + '/host', { qos: 1 });
-    // 房間存在標記（retained）：讓加入的人分辨「房碼錯誤」和「房主暫時沒回應」
-    c.publish(T + '/state', JSON.stringify({ t: 'room', at: Date.now() }), { qos: 1, retain: true });
-    c.on('connect', () => { if (N.mq === c && N.phase === 'lobby') hostBroadcastLobby(); });
-    c.on('message', (topic, buf) => {
-      const m = parse(buf); if (!m || !m.from || topic !== T + '/host') return;
-      N.seen[m.from] = Date.now();
-      hostHandle(m.from, m);
-    });
+    // 房間存在標記（retained）：讓加入的人分辨「房碼錯誤」和「房主暫時沒回應」；之後連上的伺服器也補發
+    const mark = () => Mesh.publish(T + '/state', { t: 'room', at: Date.now() }, true);
+    mark();
+    Mesh.onConnect = () => { mark(); if (N.phase === 'lobby') hostBroadcastLobby(); };
     // 90 秒沒收到心跳的玩家視為離線（手機切到背景一下不會被踢）
     N.beat = setInterval(() => {
       const now = Date.now();
       if (document.hidden) return;
       N.players.slice(1).forEach(p => { if (now - (N.seen[p.id] || now) > 90000) hostLeft(p.id); });
     }, 5000);
-    status(''); loading(false); enterRoomUI();
+    status(''); loading(false); enterRoomUI(); netStatus();
     if (!hs || N.phase === 'lobby') hostBroadcastLobby();
     else hostResume();
     saveHost();
@@ -146,59 +179,57 @@
     if (N.mq) return;
     status(resume ? '重新連線中…' : '連線中…'); $('#btnJoin').disabled = true;
     const id = resume ? resume.id : 'c' + rid(), T = topicOf(code);
-    // 兩台伺服器同時試，哪邊有房主回應就用哪邊
-    const list = resume && resume.broker ? [resume.broker] : BROKERS;
-    const conns = (await Promise.all(list.map(u => mqttConnect(u, id).catch(() => null)))).filter(Boolean);
-    if (!conns.length) { loading(false); $('#btnJoin').disabled = false; if (resume) clearSession(); return status('連不上連線伺服器，請稍後再試或換個網路'); }
-    let chosen = null, done = false, found = false, retry = null;
-    const sendJoin = c => c.publish(T + '/host', JSON.stringify({ t: 'join', name, from: id }), { qos: 1 });
-    const giveUp = msg => { if (done) return; done = true; clearInterval(retry); conns.forEach(c => c.end(true)); $('#btnJoin').disabled = false; loading(false); if (resume) clearSession(); status(msg); };
-    // 6 秒內沒看到房間標記 → 房碼錯；看到了就最多等 60 秒房主回應
-    let timer = setTimeout(() => { if (!found) giveUp('找不到這個房間，請確認房間碼'); }, 6000);
-    retry = setInterval(() => { if (!chosen) conns.forEach(sendJoin); }, 4000);
-    conns.forEach(c => {
-      c.subscribe([T + '/all', T + '/state'], { qos: 1 }, () => sendJoin(c));
-      c.on('message', (topic, buf) => {
-        const m = parse(buf); if (!m) return;
-        if (topic === T + '/state') {
-          if (m.t === 'room' && !found && !chosen) {
-            found = true; clearTimeout(timer);
-            status('已找到房間，等待房主回應…（房主的瀏覽器要開在畫面上）');
-            timer = setTimeout(() => { if (!chosen) giveUp('房主沒有回應，請房主回到遊戲畫面後再試一次'); }, 60000);
-          }
-          return;
+    let joined = false, done = false, found = false, timer = null, retry = null;
+    const sendJoin = () => Mesh.publish(T + '/host', { t: 'join', name, from: id });
+    const giveUp = msg => {
+      if (done) return; done = true; clearInterval(retry); clearTimeout(timer); Mesh.close();
+      $('#btnJoin').disabled = false; loading(false); if (resume) clearSession(); status(msg);
+    };
+    Mesh.open(id);
+    Mesh.subscribe([T + '/all', T + '/state']);
+    Mesh.handler = (topic, m) => {
+      if (topic === T + '/state') {
+        if (m.t === 'room' && !found && !joined) {
+          found = true; clearTimeout(timer);
+          status('已找到房間，等待房主回應…（房主的瀏覽器要開在畫面上）');
+          timer = setTimeout(() => { if (!joined) giveUp('房主沒有回應，請房主回到遊戲畫面後再試一次'); }, 60000);
         }
-        if (topic !== T + '/all') return;
-        if (m.to && m.to !== id) return;
-        if (!chosen) {
-          if (m.t === 'err' && m.to === id) { clearTimeout(timer); return giveUp(m.msg); }
-          const ok = (m.t === 'lobby' && m.players.some(p => p.id === id)) || (m.t === 'sync' && m.to === id);
-          if (!ok) return;
-          chosen = c; done = true; clearTimeout(timer); clearInterval(retry); loading(false);
-          conns.forEach(o => o !== c && o.end(true));
-          Object.assign(N, { mq: c, T, isHost: false, myId: id, code, myName: name, broker: c.__url });
-          saveSession();
-          sendHost({ t: 'join', name }); // 確保拿到最新狀態（伺服器可能先補送舊訊息）
-          N.beat = setInterval(() => sendHost({ t: 'ping' }), 5000);
-          // 重新連上（例如手機從背景回來）時跟房主報到
-          c.on('connect', () => { if (N.mq === c) sendHost({ t: 'join', name }); });
-          $('#btnJoin').disabled = false; status('');
-        }
-        if (c !== chosen) return;
-        if (m.t === 'hostgone') { toast('房主已離開房間', 3500); clearSession(); leave(); return; }
-        clientHandle(m);
-      });
-    });
+        return;
+      }
+      if (topic !== T + '/all') return;
+      if (m.to && m.to !== id) return;
+      if (!joined) {
+        if (m.t === 'err' && m.to === id) return giveUp(m.msg);
+        const ok = (m.t === 'lobby' && m.players.some(p => p.id === id)) || (m.t === 'sync' && m.to === id);
+        if (!ok) return;
+        joined = true; done = true; clearTimeout(timer); clearInterval(retry); loading(false);
+        Object.assign(N, { mq: Mesh, T, isHost: false, myId: id, code, myName: name });
+        saveSession();
+        sendHost({ t: 'join', name }); // 確保拿到最新狀態（伺服器可能先補送舊訊息）
+        N.beat = setInterval(() => sendHost({ t: 'ping' }), 10000);
+        $('#btnJoin').disabled = false; status('');
+      }
+      if (m.t === 'hostgone') { toast('房主已離開房間', 3500); clearSession(); leave(); return; }
+      clientHandle(m);
+    };
+    // 新連上（或重新連上）任何一台伺服器時都報到一次
+    Mesh.onConnect = () => { if (joined) sendHost({ t: 'join', name }); else sendJoin(); };
+    const ok = await Mesh.ready(12000);
+    if (!ok) return giveUp('連不上任何連線伺服器，請稍後再試或換個網路');
+    status(resume ? '重新連線中…' : '尋找房間中…');
+    retry = setInterval(() => { if (!joined) sendJoin(); }, 3000);
+    // 8 秒內沒看到房間標記也沒有房主回應 → 房碼錯誤
+    timer = setTimeout(() => { if (!found && !joined) giveUp('找不到這個房間，請確認房間碼'); }, 8000);
   }
 
   function leave() {
     clearInterval(N.beat);
     if (N.mq) {
       try {
-        if (N.isHost) { publish(N.T + '/all', { t: 'hostgone' }); N.mq.publish(N.T + '/state', '', { qos: 1, retain: true }); }
-        else publish(N.T + '/host', { t: 'leave', from: N.myId });
+        if (N.isHost) { Mesh.publish(N.T + '/all', { t: 'hostgone' }); Mesh.publish(N.T + '/state', '', true); }
+        else Mesh.publish(N.T + '/host', { t: 'leave', from: N.myId });
       } catch (e) {}
-      const c = N.mq; setTimeout(() => { try { c.end(); } catch (e) {} }, 300);
+      Mesh.close(true);
     }
     if (N.H) clearTimers();
     clearSession();
@@ -472,7 +503,7 @@
   // 手機從背景回來：補連線、跟房主重新報到
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !N.mq) return;
-    if (!N.mq.connected) { try { N.mq.reconnect(); } catch (e) {} }
+    Mesh.clients.forEach(c => { if (!c.connected) { try { c.reconnect(); } catch (e) {} } });
     if (N.isHost) { if (N.phase === 'lobby') hostBroadcastLobby(); }
     else sendHost({ t: 'join', name: N.myName });
   });
