@@ -19,8 +19,9 @@ js/bank.js 有約 3,600 個預先取樣的出題點，全部在 22 縣市市區/
 ## 檔案
 - js/core.js  出題與計分
 - js/ui.js    介面與單人模式
-- js/net.js   多人連線（透過免費公開 MQTT 伺服器轉送，任何網路都能連，房主出題計分）
+- js/net.js   多人連線：Firebase 即時資料庫為主線路，三台公開 MQTT 伺服器為備援；房主出題計分，支援斷線重連
+- js/firebase-config.js  Firebase 專案設定（公開資訊，不是密碼）
 - js/data.js  22 縣市、368 鄉鎮市區邊界與熱點
 - js/bank.js  出題點（© OpenStreetMap contributors, ODbL）
-- vendor/     Leaflet、MQTT.js
+- vendor/     Leaflet、MQTT.js、Firebase（app + database compat）
 - _to_delete/ 舊版 Mapillary 用的檔案，可以直接刪掉

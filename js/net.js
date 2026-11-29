@@ -55,12 +55,65 @@
   const parse = buf => { try { return JSON.parse(typeof buf === 'string' ? buf : dec.decode(buf)); } catch (e) { return null; } };
   const status = t => { $('#joinStatus').textContent = t; };
 
+  /* Firebase 即時資料庫：包成跟 MQTT 客戶端一樣的介面，放進 Mesh 一起用（主力），MQTT 當備援 */
+  let fbApp = null;
+  function fireClient() {
+    if (!window.firebase || !window.TW_FIREBASE) return null;
+    try { fbApp = fbApp || firebase.initializeApp(window.TW_FIREBASE, 'twgeo'); } catch (e) { return null; }
+    const db = fbApp.database();
+    const h = {}, once = {}, subs = new Map();
+    let offset = 0;
+    const emit = (e, ...a) => { (h[e] || []).forEach(f => f(...a)); const o = once[e] || []; once[e] = []; o.forEach(f => f(...a)); };
+    const ref = t => db.ref(t);  // topic 'twgeo/v3/CODE/all' 直接當路徑
+    const connRef = db.ref('.info/connected');
+    const onConn = snap => {
+      const v = !!snap.val();
+      if (v && !c.connected) { c.connected = true; emit('connect'); }
+      else if (!v && c.connected) { c.connected = false; emit('close'); }
+    };
+    db.ref('.info/serverTimeOffset').once('value', s => { offset = s.val() || 0; });
+    const c = {
+      connected: false, isFirebase: true,
+      on(e, f) { (h[e] = h[e] || []).push(f); return c; },
+      once(e, f) { (once[e] = once[e] || []).push(f); return c; },
+      subscribe(topics) {
+        (Array.isArray(topics) ? topics : [topics]).forEach(t => {
+          if (subs.has(t)) return;
+          if (t.endsWith('/state')) {
+            const f = snap => { const v = snap.val(); if (v) emit('message', t, v); };
+            ref(t).child('r').on('value', f);
+            subs.set(t, () => ref(t).child('r').off('value', f));
+          } else {
+            // 只收訂閱之後的新訊息；斷線期間漏掉的，重連後會自動補送
+            const q = ref(t).child('m').orderByChild('ts').startAt(Date.now() + offset - 5000);
+            const f = snap => { const v = snap.val(); if (v && v.p) emit('message', t, v.p); };
+            q.on('child_added', f);
+            subs.set(t, () => q.off('child_added', f));
+          }
+        });
+        return c;
+      },
+      publish(t, p, o) {
+        if (o && o.retain) ref(t).child('r').set(p || null).catch(() => {});
+        else ref(t).child('m').push({ p, ts: firebase.database.ServerValue.TIMESTAMP }).catch(() => {});
+        return c;
+      },
+      reconnect() { try { db.goOnline(); } catch (e) {} },
+      end() { subs.forEach(off => off()); subs.clear(); connRef.off('value', onConn); c.connected = false; }
+    };
+    connRef.on('value', onConn);
+    return c;
+  }
+  // 房主離開時清掉房間資料
+  function fireCleanup(T) { try { if (fbApp) fbApp.database().ref(T).remove().catch(() => {}); } catch (e) {} }
+
   const Mesh = {
     clients: [], subs: [], handler: null, onConnect: null, seen: new Set(), seenQ: [],
     open(id) {
       this.close();
-      this.clients = BROKERS.map(url => {
-        const c = mqtt.connect(url, { clientId: 'twgeo_' + id, clean: false, connectTimeout: 10000, reconnectPeriod: 3000, keepalive: 30 });
+      const fc = fireClient();
+      this.clients = (fc ? [fc] : []).concat(BROKERS.map(url => mqtt.connect(url, { clientId: 'twgeo_' + id, clean: false, connectTimeout: 10000, reconnectPeriod: 3000, keepalive: 30 })));
+      this.clients.forEach(c => {
         c.on('connect', () => { if (this.subs.length) c.subscribe(this.subs, { qos: 1 }); netStatus(); this.onConnect && this.onConnect(c); });
         c.on('close', netStatus); c.on('offline', netStatus); c.on('error', () => {});
         c.on('message', (topic, buf) => {
@@ -71,7 +124,6 @@
           }
           this.handler && this.handler(topic, m);
         });
-        return c;
       });
     },
     ready(ms) {
@@ -95,8 +147,8 @@
   };
   function netStatus() {
     const el = $('#netStatus'); if (!el) return;
-    const n = Mesh.count(), tot = Mesh.clients.length;
-    el.textContent = tot ? `連線伺服器 ${n} / ${tot} 台正常` : '';
+    const n = Mesh.count(), tot = Mesh.clients.length, fb = Mesh.clients.find(c => c.isFirebase);
+    el.textContent = !tot ? '' : fb ? `主線路 ${fb.connected ? '正常' : '連線中'}・備援 ${n - (fb.connected ? 1 : 0)} / ${tot - 1} 台` : `連線伺服器 ${n} / ${tot} 台正常`;
     el.className = 'net-status ' + (n === 0 ? 'bad' : n < tot ? 'mid' : 'good');
   }
   const publish = (topic, msg) => N.mq && Mesh.publish(topic, msg);
@@ -226,7 +278,7 @@
     clearInterval(N.beat);
     if (N.mq) {
       try {
-        if (N.isHost) { Mesh.publish(N.T + '/all', { t: 'hostgone' }); Mesh.publish(N.T + '/state', '', true); }
+        if (N.isHost) { Mesh.publish(N.T + '/all', { t: 'hostgone' }); Mesh.publish(N.T + '/state', '', true); const T = N.T; setTimeout(() => fireCleanup(T), 1500); }
         else Mesh.publish(N.T + '/host', { t: 'leave', from: N.myId });
       } catch (e) {}
       Mesh.close(true);
