@@ -380,3 +380,20 @@ path.area-in{animation:fadeIn .7s ease}
   .wait{bottom:calc(80px + env(safe-area-inset-bottom))}
   #game.map-open .wait{display:none}
 }
+
+/* 邀請視窗 */
+.invite-card{align-items:center;text-align:center;max-width:380px;animation:inviteIn .45s cubic-bezier(.3,1.3,.5,1)}
+@keyframes inviteIn{from{opacity:0;transform:translateY(24px) scale(.95)}}
+.invite-icon{width:60px;height:60px;border-radius:18px;display:grid;place-items:center;background:linear-gradient(145deg,#b197fc,#7048e8);box-shadow:0 10px 24px rgba(0,0,0,.35)}
+.invite-icon .ic{width:30px;height:30px}
+.invite-label{color:var(--muted);font-size:12px;font-weight:800;letter-spacing:2px;margin-top:4px}
+.invite-code{font-size:44px;font-weight:900;letter-spacing:10px;color:var(--accent);margin:-6px 0 6px;padding-left:10px}
+.invite-card input{text-align:center;font-size:18px;font-weight:700}
+.invite-card .btn.big{width:100%}
+/* 移出玩家 */
+.kick{margin-left:auto;display:inline-flex;align-items:center;gap:3px;font-size:12px;font-weight:800;color:#ff8787;
+  padding:4px 10px;border-radius:999px;border:1px solid rgba(255,135,135,.4);transition:background .15s}
+.kick:hover{background:rgba(255,107,107,.15)}
+.kick .ic{width:12px;height:12px}
+.pchip.kickable{cursor:pointer}
+.pchip.kickable:hover{border-color:#ff8787}

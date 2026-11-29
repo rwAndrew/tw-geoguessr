@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>台灣街景猜猜看</title>
 <link rel="stylesheet" href="vendor/leaflet.css">
-<link rel="stylesheet" href="style.css?v=11">
+<link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <div id="app">
@@ -139,6 +139,18 @@
 
 <div id="loading" class="overlay hidden"><div class="compass"><svg viewBox="0 0 64 64" width="64" height="64"><circle cx="32" cy="32" r="29" fill="none" stroke="rgba(255,255,255,.18)" stroke-width="3"/><g class="needle"><path d="M32 8 39 32H25z" fill="#ff5252"/><path d="M32 56 25 32h14z" fill="#fff"/></g><circle cx="32" cy="32" r="3.5" fill="#1d1640"/></svg></div><p id="loadingText">正在尋找地點…</p></div>
 
+<div id="inviteModal" class="modal hidden">
+  <div class="modal-card invite-card">
+    <div class="invite-icon" data-ic="users"></div>
+    <h3>朋友邀請你一起玩</h3>
+    <div class="invite-label">房間碼</div>
+    <div class="invite-code" id="inviteCode">----</div>
+    <input id="inviteName" maxlength="12" placeholder="輸入你的暱稱" autocomplete="nickname" enterkeyhint="go">
+    <p class="hint" id="inviteStatus"></p>
+    <button class="btn primary big" id="inviteJoin">加入房間</button>
+    <button class="btn ghost small" id="inviteCancel">先不要</button>
+  </div>
+</div>
 <div id="toast" class="toast"></div>
 </div>
 
@@ -146,13 +158,13 @@
 <script src="vendor/mqtt.min.js"></script>
 <script src="vendor/firebase-app-compat.js"></script>
 <script src="vendor/firebase-database-compat.js"></script>
-<script src="js/firebase-config.js?v=11"></script>
-<script src="js/data.js?v=11"></script>
-<script src="js/bank.js?v=11"></script>
-<script src="js/fx.js?v=11"></script>
-<script src="js/icons.js?v=11"></script>
-<script src="js/core.js?v=11"></script>
-<script src="js/ui.js?v=11"></script>
-<script src="js/net.js?v=11"></script>
+<script src="js/firebase-config.js?v=12"></script>
+<script src="js/data.js?v=12"></script>
+<script src="js/bank.js?v=12"></script>
+<script src="js/fx.js?v=12"></script>
+<script src="js/icons.js?v=12"></script>
+<script src="js/core.js?v=12"></script>
+<script src="js/ui.js?v=12"></script>
+<script src="js/net.js?v=12"></script>
 </body>
 </html>

@@ -191,7 +191,7 @@
   function saveHost() {
     if (!N.isHost || !N.mq) return;
     const H = N.H;
-    const hv = JSON.stringify({ players: N.players, settings: N.settings, mode: N.mode, phase: N.phase, gone: N.gone,
+    const hv = JSON.stringify({ players: N.players, settings: N.settings, mode: N.mode, phase: N.phase, gone: N.gone, banned: [...(N.banned || [])],
       H: H && { round: H.round, used: [...H.used], scale: H.scale, totals: H.totals, hp: H.hp, alive: [...H.alive], hist: H.hist, loc: H.loc,
         guesses: H.guesses, hurried: H.hurried, startMsg: H.startMsg, lastRound: H.lastRound, hurryUntil: H.hurryUntil, lastResult: H.lastResult } });
     sessionStorage.setItem(HKEY, hv); localStorage.setItem(HKEY, hv);
@@ -219,7 +219,7 @@
     let hs = null;
     if (resume) { try { hs = JSON.parse(sessionStorage.getItem(HKEY) || localStorage.getItem(HKEY)); } catch (e) {} }
     if (hs) {
-      Object.assign(N, { players: hs.players, settings: hs.settings, mode: hs.mode, phase: hs.phase, gone: hs.gone || {} });
+      Object.assign(N, { players: hs.players, settings: hs.settings, mode: hs.mode, phase: hs.phase, gone: hs.gone || {}, banned: new Set(hs.banned || []) });
       if (hs.H) N.H = Object.assign({}, hs.H, { used: new Set(hs.H.used), alive: new Set(hs.H.alive), next: null });
       else if (N.phase !== 'lobby') N.phase = 'lobby';
       const now = Date.now(); N.players.forEach(p => N.seen[p.id] = now);
@@ -310,7 +310,7 @@
     }
     if (N.H) clearTimers();
     clearSession();
-    Object.assign(N, { mq: null, isHost: false, players: [], phase: 'none', H: null, seen: {}, gone: {} });
+    Object.assign(N, { mq: null, isHost: false, players: [], phase: 'none', H: null, seen: {}, gone: {}, banned: new Set() });
     UI.endRoundUI(); loading(false); show('home');
     history.replaceState(null, '', location.pathname);
   }
@@ -328,12 +328,32 @@
     $('#lobbyTitle').innerHTML = N.mode === 'duel' ? IC.ic('swords') + '對決' : IC.ic('users') + '派對';
     $('#lobbyMode').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.v === N.mode));
     $('#playerCount').textContent = `(${N.players.length}/8)`;
-    $('#playerList').innerHTML = N.players.map((p, i) => `<li><span class="dot" style="background:${p.color}"></span>${esc(p.name)}${p.id === N.myId ? '（你）' : ''}${i === 0 ? '<span class="crown">' + IC.ic('crown') + '房主</span>' : ''}</li>`).join('');
+    $('#playerList').innerHTML = N.players.map((p, i) => `<li><span class="dot" style="background:${p.color}"></span>${esc(p.name)}${p.id === N.myId ? '（你）' : ''}` +
+      (i === 0 ? '<span class="crown">' + IC.ic('crown') + '房主</span>' : N.isHost ? `<button class="kick" data-kick="${p.id}" title="移出房間">${IC.ic('x')}移出</button>` : '') + '</li>').join('');
     if (N.settingsUI) { N.settingsUI.setKind(N.mode); N.settingsUI.update(N.settings); }
     const need = N.mode === 'duel' ? 2 : 1;
     $('#btnStartMulti').disabled = N.players.length < need;
     $('#lobbyHint').textContent = N.isHost ? (N.players.length < need ? '對決需要至少 2 位玩家，把房間碼傳給朋友吧！' : '把房間碼傳給朋友，人到齊就可以開始。')
       : '等待房主開始遊戲…';
+  }
+
+  // 房主移出玩家（大廳名單或遊戲中右上角的玩家標籤）
+  $('#playerList').addEventListener('click', e => {
+    const b = e.target.closest('[data-kick]'); if (!b || !N.isHost) return;
+    confirmKick(b.dataset.kick);
+  });
+  function confirmKick(pid) {
+    const p = N.players.find(x => x.id === pid); if (!p || pid === N.myId) return;
+    if (confirm(`要把「${p.name}」移出房間嗎？`)) hostKick(pid);
+  }
+  function hostKick(pid) {
+    const p = N.players.find(x => x.id === pid); if (!p) return;
+    (N.banned = N.banned || new Set()).add(pid);
+    sendTo(pid, { t: 'kicked' });
+    hostLeft(pid, true);
+    if (N.gone) delete N.gone[pid];
+    toast(`已將「${p.name}」移出房間`);
+    saveHost();
   }
 
   /* ---------- 傳訊 ---------- */
@@ -373,6 +393,7 @@
   /* ---------- 房主邏輯 ---------- */
   function hostHandle(pid, m) {
     if (m.t === 'join') {
+      if (N.banned && N.banned.has(pid)) return sendTo(pid, { t: 'err', msg: '你已被房主移出這個房間' });
       if (N.players.some(p => p.id === pid)) return N.phase === 'lobby' ? hostBroadcastLobby() : sendTo(pid, syncMsg());
       if (N.gone && N.gone[pid]) { // 被判定離線後又回來
         N.players.push(N.gone[pid]); delete N.gone[pid];
@@ -390,11 +411,11 @@
     else if (m.t === 'guess') hostGuess(pid, m);
     else if (m.t === 'next' && pid === N.myId) hostNext();
   }
-  function hostLeft(pid) {
+  function hostLeft(pid, kicked) {
     const p = N.players.find(p => p.id === pid); if (!p) return;
     N.players = N.players.filter(p => p.id !== pid); delete N.seen[pid];
-    if (N.phase !== 'lobby') (N.gone = N.gone || {})[pid] = p;
-    toast(p.name + ' 離開了');
+    if (N.phase !== 'lobby' && !kicked) (N.gone = N.gone || {})[pid] = p;
+    if (!kicked) toast(p.name + ' 離開了');
     if (N.phase === 'lobby') hostBroadcastLobby();
     else if (N.H) {
       N.H.alive.delete(pid);
@@ -481,6 +502,15 @@
   const pcolor = id => (C.players.find(p => p.id === id) || N.players.find(p => p.id === id) || { color: '#999' }).color;
 
   function strip() {
+    stripRender();
+    if (!N.isHost) return;
+    document.querySelectorAll('#playerStrip .pchip').forEach((el, i) => {
+      const p = C.players[i]; if (!p || p.id === N.myId) return;
+      el.classList.add('kickable'); el.title = '點一下可移出房間';
+      el.onclick = () => confirmKick(p.id);
+    });
+  }
+  function stripRender() {
     UI.renderPlayerStrip(C.players.map(p => ({ name: p.name, color: p.color, done: C.done.has(p.id),
       hp: C.mode === 'duel' ? C.hp[p.id] : null, dead: C.mode === 'duel' && C.alive && !C.alive.includes(p.id) })));
   }
@@ -531,6 +561,7 @@
         break;
       }
       case 'guessed': C.done.add(m.pid); strip(); break;
+      case 'kicked': toast('你已被房主移出房間', 4000); leave(); break;
       case 'sync': {
         [m.lobby, m.start, m.round, m.result].forEach(x => { if (x) delete x.now; }); // 內含舊訊息的時間戳，不可拿來校時
         const inGame = $('#game').classList.contains('active') || $('#result').classList.contains('active');
@@ -603,8 +634,32 @@
     // 用邀請連結開了別的房間，就不要自動回到舊房間
     const linkRoom = (new URLSearchParams(location.search).get('room') || '').toUpperCase();
     if (linkRoom && linkRoom !== s.code) return;
+    N.resuming = true;
     openLobby(s.mode || 'party');
     loading('重新連回房間 ' + s.code + '…');
     if (s.host) createRoom(s.name, s); else joinRoom(s.name, s.code, s);
+  })();
+
+  // 打開邀請連結：直接跳出「加入房間」視窗，輸入暱稱就能進
+  (function inviteLink() {
+    const code = (new URLSearchParams(location.search).get('room') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
+    if (code.length !== 4 || N.resuming) return;
+    const modal = $('#inviteModal'), inp = $('#inviteName');
+    $('#inviteCode').textContent = code;
+    inp.value = localStorage.getItem('twgeo_name') || '';
+    modal.classList.remove('hidden');
+    setTimeout(() => (inp.value ? $('#inviteJoin') : inp).focus(), 350);
+    const go = () => {
+      const n = inp.value.trim().slice(0, 12);
+      if (!n) { $('#inviteStatus').textContent = '請先輸入暱稱'; inp.focus(); return; }
+      localStorage.setItem('twgeo_name', n);
+      modal.classList.add('hidden');
+      openLobby('party');
+      $('#inName').value = n; $('#inCode').value = code;
+      joinRoom(n, code);
+    };
+    $('#inviteJoin').onclick = go;
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') go(); });
+    $('#inviteCancel').onclick = () => { modal.classList.add('hidden'); history.replaceState(null, '', location.pathname); };
   })();
 })();
