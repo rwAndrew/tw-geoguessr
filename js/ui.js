@@ -3,8 +3,21 @@
   'use strict';
   const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const TILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-  const ATTR = '&copy; OpenStreetMap';
+  // 地圖底圖：Google 地圖（繁中標示）；載不出來時自動退回 OpenStreetMap
+  const GTILE = 'https://{s}.google.com/vt/lyrs=m&hl=zh-TW&gl=TW&x={x}&y={y}&z={z}';
+  const OTILE = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+  function addBase(map, maxZoom) {
+    const g = L.tileLayer(GTILE, { subdomains: ['mt0', 'mt1', 'mt2', 'mt3'], maxZoom, attribution: '地圖 &copy; Google' }).addTo(map);
+    let ok = 0, bad = 0;
+    g.on('tileload', () => { ok++; });
+    g.on('tileerror', () => {
+      if (++bad >= 6 && ok === 0 && map.hasLayer(g)) {
+        map.removeLayer(g);
+        L.tileLayer(OTILE, { maxZoom: Math.min(maxZoom, 19), attribution: '&copy; OpenStreetMap' }).addTo(map);
+      }
+    });
+    return g;
+  }
 
   /* ---------- 基本 ---------- */
   function show(id) {
@@ -53,7 +66,7 @@
     const pm = el.querySelector('.preview-map');
     const map = L.map(pm, { zoomControl: false, attributionControl: false, scrollWheelZoom: false, doubleClickZoom: false }).setView([23.7, 120.9], 7);
     pm._map = map;
-    L.tileLayer(TILE, { maxZoom: 12 }).addTo(map);
+    addBase(map, 12);
     const layer = L.geoJSON(TW.countyGeo(), {
       style: f => sty(f.properties.name),
       onEachFeature: (f, l) => {
@@ -117,7 +130,7 @@
   function ensureGuessMap() {
     if (G.map) return;
     G.map = L.map('guessMap', { zoomControl: false, attributionControl: true, worldCopyJump: false }).setView([23.7, 120.9], 7);
-    L.tileLayer(TILE, { maxZoom: 19, attribution: ATTR }).addTo(G.map);
+    addBase(G.map, 20);
     G.map.on('click', e => {
       if (G.submitted || !G.opts) return;
       if (G.opts.guessMode === 'point') placeGuess(e.latlng.lat, e.latlng.lng);
@@ -307,7 +320,7 @@
     show('result');
     if (!R.map) {
       R.map = L.map('resultMap', { zoomControl: true }).setView([23.7, 120.9], 7);
-      L.tileLayer(TILE, { maxZoom: 19, attribution: ATTR }).addTo(R.map);
+      addBase(R.map, 20);
       R.group = L.featureGroup().addTo(R.map);
     }
     R.group.clearLayers();
