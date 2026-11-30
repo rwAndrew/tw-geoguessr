@@ -294,7 +294,14 @@
 
   // 按鈕
   $('#btnGuess').onclick = submitGuess;
-  $('#btnReturn').onclick = () => { if (G.opts) $('#panoFrame').src = TW.svUrl(G.opts.loc); };
+  function returnToStart() {
+    if (!G.opts || G.opts.move === 'nmpz') return;
+    $('#panoFrame').src = TW.svUrl(G.opts.loc);
+    const b = $('#btnReturn'); b.classList.remove('spin'); void b.offsetWidth; b.classList.add('spin');
+    toast('已回到起點', 1200);
+  }
+  $('#btnReturn').onclick = returnToStart;
+  $('#btnRecenter').onclick = e => { e.stopPropagation(); if (G.map && G.fitB) { G.userMoved = false; G.map.flyToBounds(G.fitB, { padding: [16, 16], duration: .6 }); } };
   $('#btnSkip').onclick = () => { if (G.opts && G.opts.onSkip && !G.submitted) { const f = G.opts.onSkip; G.submitted = true; endRoundUI(); f(); } };
   $('#btnPin').onclick = () => { G.pinned = !G.pinned; $('#mapWrap').classList.toggle('pinned', G.pinned); $('#btnPin').classList.toggle('on', G.pinned); setTimeout(() => G.map.invalidateSize(), 220); };
   $$('.map-tools [data-size]').forEach(b => b.onclick = () => setSize(G.size + (b.dataset.size === 'up' ? 1 : -1)));
@@ -307,6 +314,7 @@
   $('#btnMapMobile').onclick = () => setMobileMap(!$('#mapWrap').classList.contains('open'));
   document.addEventListener('keydown', e => {
     if (e.code === 'Space' && $('#game').classList.contains('active') && G.guess && !G.submitted && document.activeElement.tagName !== 'INPUT') { e.preventDefault(); submitGuess(); }
+    if (e.code === 'KeyR' && $('#game').classList.contains('active') && document.activeElement.tagName !== 'INPUT') returnToStart();
   });
   $('#btnQuit').onclick = () => {
     if (!confirm('確定要離開這場遊戲？')) return;

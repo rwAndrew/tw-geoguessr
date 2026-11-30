@@ -403,3 +403,25 @@ path.area-in{animation:fadeIn .7s ease}
 .logo:hover .logo-img{transform:translateY(-3px) rotate(-6deg)}
 .invite-logo{width:72px;height:72px;object-fit:contain;filter:drop-shadow(0 8px 18px rgba(255,80,170,.4));animation:logoBob 3s ease-in-out infinite}
 @keyframes logoBob{50%{transform:translateY(-5px)}}
+
+/* 回到起點 */
+.return-btn{position:absolute;left:16px;bottom:16px;z-index:25;display:inline-flex;align-items:center;gap:8px;
+  padding:11px 18px 11px 14px;border-radius:999px;background:rgba(20,14,60,.88);border:2px solid var(--line);
+  font-weight:800;font-size:14px;color:#fff;box-shadow:0 6px 18px rgba(0,0,0,.35);transition:background .2s,transform .15s}
+.return-btn:hover{background:var(--bg3)}
+.return-btn:active{transform:scale(.95)}
+.return-btn .rb-ic .ic{width:20px;height:20px;color:#ff6b6b;stroke-width:2.2}
+.return-btn.spin .rb-ic{animation:rbSpin .6s cubic-bezier(.3,1.4,.5,1)}
+@keyframes rbSpin{40%{transform:translateY(-6px) rotate(-12deg)}}
+#btnRecenter .ic{width:15px;height:15px}
+@media(max-width:700px){
+  .return-btn{left:12px;bottom:calc(14px + env(safe-area-inset-bottom));width:52px;height:52px;padding:0;justify-content:center}
+  .return-btn .rb-txt{display:none}
+  .return-btn .rb-ic .ic{width:22px;height:22px}
+  #game.map-open .return-btn{display:none}
+  /* 手機上地圖工具列只留「回到預設範圍」，放在地圖右上角 */
+  .map-wrap.open .map-tools{display:flex;opacity:1;position:absolute;top:8px;right:8px;z-index:500;margin:0}
+  .map-wrap.open .map-tools [data-size],.map-wrap.open #btnPin{display:none}
+  .map-wrap.open #btnRecenter{width:38px;height:38px;border-radius:10px;background:rgba(20,14,60,.9)}
+}
+@media(max-width:700px){.toast{bottom:calc(84px + env(safe-area-inset-bottom))}}
